@@ -48,7 +48,6 @@ Missing or invalid settings are auto-filled with defaults and the file is rewrit
 
 This is a native C++ project. Build `dinput8.cpp` together with `IniConfig.cpp`/`IniConfig.h` as a DLL for x64 Release. The output `dinput8.dll` is the proxy DLL to install.
 
-> Note: Visual Studio project/solution files are not included in this repository. Create a new empty C++ DLL project locally and add the source files, or use your own build system.
 
 ## Credits
 
