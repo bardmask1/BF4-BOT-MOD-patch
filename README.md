@@ -27,9 +27,9 @@ A proxy `dinput8.dll` for Battlefield 4 that enhances LAN bot behavior. It inter
 ## Installation
 
 1. Build the project (or obtain a prebuilt `dinput8.dll`) for your target platform (x64 Release).
-2. In the game's folder (next to `bf4.exe` or wherever the game loads `dinput8.dll` from), rename the original `dinput8.dll` to `dinput8_orig.dll`. The proxy DLL loads this original DLL and forwards all exports to it.
+2. In the server folder where the bot mod is installed (wherever the server loads `dinput8.dll` from), rename the original `dinput8.dll` to `dinput8_orig.dll`. The proxy DLL loads this original DLL and forwards all exports to it.
 3. Place the proxy `dinput8.dll` in that same folder, taking the spot the original used to occupy.
-4. Launch the game. On first run, a default `BotSettingsEnhanced.ini` will be generated automatically next to the executable.
+4. Launch the server. On first run, a default `BotSettingsEnhanced.ini` will be generated automatically next to the server executable.
 5. Edit `BotSettingsEnhanced.ini` to tune aim values, chat lines, bot names/tags, and other settings. Changes are picked up automatically while the game is running.
 6. Check `logs\BotsSettingsEnhanced\BotSettingsEnhanced_<date>.log` for load and patch status.
 
