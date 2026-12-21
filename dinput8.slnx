@@ -1,7 +1,0 @@
-<Solution>
-  <Configurations>
-    <Platform Name="x64" />
-    <Platform Name="x86" />
-  </Configurations>
-  <Project Path="dinput8/dinput8.vcxproj" Id="61949c27-43ff-4386-8879-43b0d8a598ff" />
-</Solution>
