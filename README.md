@@ -29,7 +29,7 @@ A proxy dinput8.dll for Battlefield 4 that enhances LAN bot behavior. It interce
 ## Installation
 >[!WARNING] bf4 has a dinput8.dll in the install directory next to the bf4.exe. This is the original DLL that the game loads.
 >This is not the correct dinput8.dll to replace. The bot mod proxy DLL must be installed in the server folder where the game loads dinput8.dll from (wherever the server executable is located).
->Do Not overwrite the original dinput8.dll in the bf4 install directory. The proxy DLL will forward all exports to the original DLL, so the game will still function normally.
+>Do Not overwrite the original dinput8.dll in the bf4 server directory. The proxy DLL will forward all exports to the original DLL, so the game will still function normally.
 >It needs to be renamed to dinput8_orig.dll and placed in the same folder as the proxy DLL.
 
 1. Build the project (or obtain a prebuilt dinput8.dll) for your target platform (x64 Release).
