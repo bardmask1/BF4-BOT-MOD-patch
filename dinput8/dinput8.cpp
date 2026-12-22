@@ -9,6 +9,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "IniConfig.h"
+#include "ServerPatch.h"
 
 #include <windows.h>
 #include <psapi.h>
@@ -36,7 +37,9 @@ namespace {
     constexpr ULONGLONG kTargetRva = kHardcodedTargetVA - kPreferredOrigBase; // 0xBF6CB0
     constexpr ULONGLONG kAimProfileFuncRva = 0x247960ULL; // FUN_180247960
     constexpr ULONGLONG kChatTableRva = 0x2CB410ULL;      // DAT_1802cb410
-    constexpr float kDefaultAimValues[kAimFieldCount] = {
+
+
+        constexpr float kDefaultAimValues[kAimFieldCount] = {
         220.0f, // fov_degrees
         0.02f,  // response_seconds
         0.02f,  // reaction_seconds
@@ -86,25 +89,6 @@ namespace {
         case LogLevel::Error:   return "ERROR";
         default:                return "INFO";
         }
-    }
-
-    void WriteLog(LogLevel level, const char* msg)
-    {
-        if (g_LocksInit)
-            EnterCriticalSection(&g_LogLock);
-
-        FILE* f = fopen(g_LogPath, "a");
-        if (f)
-        {
-            SYSTEMTIME t;
-            GetLocalTime(&t);
-            fprintf(f, "[%02d:%02d:%02d] [%s] %s\n",
-                t.wHour, t.wMinute, t.wSecond, LogLevelTag(level), msg);
-            fclose(f);
-        }
-
-        if (g_LocksInit)
-            LeaveCriticalSection(&g_LogLock);
     }
 
     void LogExportFallback(const char* exportName, const char* reason, HRESULT fallbackHr)
@@ -493,6 +477,7 @@ namespace {
         return TRUE;
     }
 
+
     DWORD WINAPI PatchThread(LPVOID)
         {
             char initMsg[MAX_PATH + 64];
@@ -521,11 +506,14 @@ namespace {
             }
 
             InstallAimProfileHook((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
+
             InitChatTable((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
+            InstallBotNameHook();
             IniConfig cfg;
             ULONGLONG lastIniWriteTime = 0;
             SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
             ApplyChatTableFromConfig(cfg, true);
+            SyncNameConfig(cfg);
             DWORD lastChatRotateTick = GetTickCount();
 
         float prevValues[kAimFieldCount] = {};
@@ -543,6 +531,7 @@ namespace {
                     WriteLog(LogLevel::Info, "Detected BotSettingsEnhanced.ini modification; reloading.");
                     SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
                     ApplyChatTableFromConfig(cfg, true);
+                    SyncNameConfig(cfg);
                     lastChatRotateTick = GetTickCount();
                 }
             }
@@ -551,6 +540,7 @@ namespace {
                 WriteLog(LogLevel::Warning, "BotSettingsEnhanced.ini missing; recreating defaults.");
                 SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
                 ApplyChatTableFromConfig(cfg, true);
+                SyncNameConfig(cfg);
                 lastChatRotateTick = GetTickCount();
             }
 
@@ -640,6 +630,25 @@ namespace {
     }
 
 } // namespace
+
+void WriteLog(LogLevel level, const char* msg)
+{
+    if (g_LocksInit)
+        EnterCriticalSection(&g_LogLock);
+
+    FILE* f = fopen(g_LogPath, "a");
+    if (f)
+    {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        fprintf(f, "[%02d:%02d:%02d] [%s] %s\n",
+            t.wHour, t.wMinute, t.wSecond, LogLevelTag(level), msg);
+        fclose(f);
+    }
+
+    if (g_LocksInit)
+        LeaveCriticalSection(&g_LogLock);
+}
 
 extern "C" HRESULT WINAPI Proxy_DirectInput8Create(
     HINSTANCE hinst,
