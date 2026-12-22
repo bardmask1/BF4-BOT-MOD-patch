@@ -27,10 +27,11 @@ A proxy dinput8.dll for Battlefield 4 that enhances LAN bot behavior. It interce
 - **In-game chat commands** - Change aim settings live via chat: !fov, !response, !reaction, !yaw, !pitch, !bias, !tolerance, !radius. Changes take effect immediately and are saved to INI.
 
 ## Installation
->[!WARNING] bf4 has a dinput8.dll in the install directory next to the bf4.exe. This is the original DLL that the game loads.
->This is not the correct dinput8.dll to replace. The bot mod proxy DLL must be installed in the server folder where the game loads dinput8.dll from (wherever the server executable is located).
->Do Not overwrite the original dinput8.dll in the bf4 server directory. The proxy DLL will forward all exports to the original DLL, so the game will still function normally.
->It needs to be renamed to dinput8_orig.dll and placed in the same folder as the proxy DLL.
+> [!WARNING]
+> bf4 has a dinput8.dll in the install directory next to the bf4.exe. This is the original DLL that the game loads.
+> This is not the correct dinput8.dll to replace. The bot mod proxy DLL must be installed in the server folder where the game loads dinput8.dll from (wherever the server executable is located).
+> Do Not overwrite the original dinput8.dll in the bf4 server directory. The proxy DLL will forward all exports to the original DLL, so the game will still function normally.
+> It needs to be renamed to dinput8_orig.dll and placed in the same folder as the proxy DLL.
 
 1. Build the project (or obtain a prebuilt dinput8.dll) for your target platform (x64 Release).
 2. In the server folder where the bot mod is installed (wherever the server loads dinput8.dll from), rename the original dinput8.dll to dinput8_orig.dll. The proxy DLL loads this original DLL and forwards all exports to it.
