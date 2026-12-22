@@ -43,26 +43,26 @@ const char* const kChatTopicNames[kChatTopicCount] = {
     "flag_captured",
     "flag_lost",
     "flag_contested",
-    "behind_tickets",
-    "comeback",
-    "close_match",
-    "rough_spawns",
-    "good_run",
-    "chat_reply",
-    "firefight"
+    "ticket_pressure",
+    "gap_closing",
+    "close_finish",
+    "death_run",
+    "kill_run",
+    "human_reply",
+    "active_firefight"
 };
 
 const char* const kChatTopicComments[kChatTopicCount] = {
     "Bots say these after capturing an objective",
     "Bots say these after losing an objective",
     "Bots say these while fighting over a contested flag",
-    "Bots say these when their team is behind on tickets",
+    "Bots say these when team is under ticket pressure",
     "Bots say these when closing a ticket gap",
-    "Bots say these in a close match",
-    "Bots say these after rough spawns / deaths",
-    "Bots say these after a good run / streak",
-    "Bots say these when replying to chat / hackusations",
-    "Bots say these during heavy firefights"
+    "Bots say these when match is close to finishing",
+    "Bots say these after death streaks / rough spawns",
+    "Bots say these after kill streaks / good runs",
+    "Bots say these when replying to human chat",
+    "Bots say these during active firefights"
 };
 
 static const wchar_t* const kFallbackChatDefaults[kChatTopicCount][kChatSlotsPerTopic] = {

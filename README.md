@@ -22,18 +22,22 @@ A proxy dinput8.dll for Battlefield 4 that enhances LAN bot behavior. It interce
 - **Custom chat** - Replace per-topic bot chat lines (10 topics x 6 slots). Chat can rotate through extra lines when a topic has more than 6 entries, controlled by rotate_interval_ms.
 - **Auto-reload** - The INI is watched for changes and reloaded automatically while the game is running.
 - **Default INI generated on first run** - If BotSettingsEnhanced.ini is missing, a default configuration is written automatically the first time the DLL loads.
-- **Logging** - Logs are written to logs\BotsSettingsEnhanced\ next to the game executable.
+- **Logging** - Logs are written to server\logs\BotsSettingsEnhanced\.
 - **Transparent proxy** - All original dinput8 exports are forwarded to dinput8_orig.dll, so the game behaves normally apart from the bot patches.
 - **In-game chat commands** - Change aim settings live via chat: !fov, !response, !reaction, !yaw, !pitch, !bias, !tolerance, !radius. Changes take effect immediately and are saved to INI.
 
 ## Installation
+>[!WARNING] bf4 has a dinput8.dll in the install directory next to the bf4.exe. This is the original DLL that the game loads.
+>This is not the correct dinput8.dll to replace. The bot mod proxy DLL must be installed in the server folder where the game loads dinput8.dll from (wherever the server executable is located).
+>Do Not overwrite the original dinput8.dll in the bf4 install directory. The proxy DLL will forward all exports to the original DLL, so the game will still function normally.
+>It needs to be renamed to dinput8_orig.dll and placed in the same folder as the proxy DLL.
 
 1. Build the project (or obtain a prebuilt dinput8.dll) for your target platform (x64 Release).
 2. In the server folder where the bot mod is installed (wherever the server loads dinput8.dll from), rename the original dinput8.dll to dinput8_orig.dll. The proxy DLL loads this original DLL and forwards all exports to it.
 3. Place the proxy dinput8.dll in that same folder, taking the spot the original used to occupy.
 4. Launch the server. On first run, a default BotSettingsEnhanced.ini will be generated automatically next to the server executable.
 5. Edit BotSettingsEnhanced.ini to tune aim values, chat lines, bot names/tags, and other settings. Changes are picked up automatically while the game is running.
-6. Check logs\BotsSettingsEnhanced\BotSettingsEnhanced_<date>.log for load and patch status.
+6. Check server\logs\BotsSettingsEnhanced\BotSettingsEnhanced_<date>.log for load and patch status.
 
 ## Configuration
 
