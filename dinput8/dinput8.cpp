@@ -37,6 +37,7 @@ namespace {
     constexpr ULONGLONG kTargetRva = kHardcodedTargetVA - kPreferredOrigBase; // 0xBF6CB0
     constexpr ULONGLONG kAimProfileFuncRva = 0x247960ULL; // FUN_180247960
     constexpr ULONGLONG kChatTableRva = 0x2CB410ULL;      // DAT_1802cb410
+    constexpr ULONGLONG kChatHandlerRva = 0x1EF6F0ULL;    // FUN_1401EF6F0 - player.onChat handler in bf4_Server_Final.exe
 
 
         constexpr float kDefaultAimValues[kAimFieldCount] = {
@@ -71,6 +72,10 @@ namespace {
     char g_IniPath[MAX_PATH] = {};
     char g_LogPath[MAX_PATH] = {};
     char g_OrigDllPath[MAX_PATH] = {};
+
+    // Global config for chat command persistence
+    IniConfig g_CurrentConfig;
+    BOOL g_ConfigLoaded = FALSE;
 
     typedef HRESULT(WINAPI* tDirectInput8Create)(
         HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN
@@ -477,6 +482,222 @@ namespace {
         return TRUE;
     }
 
+    // Chat command hook for in-game aim settings modification
+    typedef void(__fastcall* tChatHandler)(void* player, void* message, void* param3, void* param4);
+    tChatHandler g_OriginalChatHandler = nullptr;
+    BOOL g_ChatHookInstalled = FALSE;
+
+    void __fastcall Hook_ChatHandler(void* player, void* message, void* param3, void* param4)
+    {
+        // Extract chat message text
+        // message is a ServerPlayerChatMessage object
+        // The message text is at offset 0x38 (wide string pointer, based on dump analysis)
+        if (message)
+        {
+            const wchar_t* wideChatText = *(const wchar_t**)((uintptr_t)message + 0x38);
+            if (wideChatText && wideChatText[0] == L'!')
+            {
+                // Convert wide string to narrow for parsing
+                char chatText[256];
+                size_t converted = 0;
+                wcstombs_s(&converted, chatText, sizeof(chatText), wideChatText, _TRUNCATE);
+
+                // Log all chat commands for debugging
+                char logMsg[256];
+                snprintf(logMsg, sizeof(logMsg), "Chat command received: %s", chatText);
+                WriteLog(LogLevel::Info, logMsg);
+
+                // Parse command
+                float value = 0.0f;
+                int fieldIndex = -1;
+                bool handled = false;
+                if (sscanf_s(chatText, "!fov %f", &value) == 1)
+                {
+                    fieldIndex = 0;
+                }
+                else if (sscanf_s(chatText, "!response %f", &value) == 1)
+                {
+                    fieldIndex = 1;
+                }
+                else if (sscanf_s(chatText, "!reaction %f", &value) == 1)
+                {
+                    fieldIndex = 2;
+                }
+                else if (sscanf_s(chatText, "!yaw %f", &value) == 1)
+                {
+                    fieldIndex = 3;
+                }
+                else if (sscanf_s(chatText, "!pitch %f", &value) == 1)
+                {
+                    fieldIndex = 4;
+                }
+                else if (sscanf_s(chatText, "!bias %f", &value) == 1)
+                {
+                    fieldIndex = 5;
+                }
+                else if (sscanf_s(chatText, "!tolerance %f", &value) == 1)
+                {
+                    fieldIndex = 6;
+                }
+                else if (sscanf_s(chatText, "!radius %f", &value) == 1)
+                {
+                    fieldIndex = 7;
+                }
+
+                if (fieldIndex >= 0)
+                {
+                    // Update active values (used by aim hook)
+                    AcquireSRWLockExclusive(&g_AimLock);
+                    g_ActiveAimValues[fieldIndex] = value;
+                    ReleaseSRWLockExclusive(&g_AimLock);
+
+                    // Update global config and write to INI
+                    if (g_ConfigLoaded)
+                    {
+                        g_CurrentConfig.aim[fieldIndex] = value;
+                        UpdateAimValue(g_IniPath, g_CurrentConfig, fieldIndex, value, WriteLog);
+                        snprintf(logMsg, sizeof(logMsg), "Chat command: !%s %.4f (saved to INI)", 
+                            kFieldNames[fieldIndex], value);
+                    }
+                    else
+                    {
+                        snprintf(logMsg, sizeof(logMsg), "Chat command: !%s %.4f (config not loaded yet)", 
+                            kFieldNames[fieldIndex], value);
+                    }
+                    WriteLog(LogLevel::Info, logMsg);
+                    handled = true;
+                }
+                if (!handled)
+                {
+                    snprintf(logMsg, sizeof(logMsg), "Chat command not recognized: %s", chatText);
+                    WriteLog(LogLevel::Info, logMsg);
+                }
+            }
+        }
+
+        // Call original handler
+        if (g_OriginalChatHandler)
+        {
+            g_OriginalChatHandler(player, message, param3, param4);
+        }
+    }
+
+    BOOL InstallChatHook()
+    {
+        if (g_ChatHookInstalled)
+            return TRUE;
+
+        WriteLog(LogLevel::Info, "InstallChatHook: Attempting to install chat command hook...");
+
+        char exePath[MAX_PATH] = {};
+        GetModuleFileNameA(NULL, exePath, MAX_PATH);
+        const char* exeName = strrchr(exePath, '\\');
+        exeName = exeName ? (exeName + 1) : exePath;
+        if (_stricmp(exeName, "bf4_Server_Final.exe") != 0)
+        {
+            char msg[256];
+            snprintf(msg, sizeof(msg),
+                "Host process is '%s' (not bf4_Server_Final.exe); skipping chat hook.", exeName);
+            WriteLog(LogLevel::Info, msg);
+            return FALSE;
+        }
+
+        HMODULE hExe = GetModuleHandleA(NULL);
+        MODULEINFO mi = {};
+        if (!hExe || !GetModuleInformation(GetCurrentProcess(), hExe, &mi, sizeof(mi)))
+        {
+            WriteLog(LogLevel::Warning, "Could not query host exe module info; skipping chat hook.");
+            return FALSE;
+        }
+
+        char msg[256];
+        snprintf(msg, sizeof(msg), "InstallChatHook: Host exe base=%p, size=0x%X, ChatHandler RVA=0x%llX",
+            mi.lpBaseOfDll, mi.SizeOfImage, (unsigned long long)kChatHandlerRva);
+        WriteLog(LogLevel::Info, msg);
+
+        if (kChatHandlerRva + 32 > mi.SizeOfImage)
+        {
+            WriteLog(LogLevel::Warning, "ChatHandler RVA out of bounds; skipping chat hook.");
+            return FALSE;
+        }
+
+        BYTE* fnAddr = (BYTE*)mi.lpBaseOfDll + kChatHandlerRva;
+        BYTE probe[32] = {};
+        memcpy(probe, fnAddr, sizeof(probe));
+
+        char hexBuf[64] = {};
+        int hexPos = 0;
+        for (int i = 0; i < 16; i++)
+            hexPos += snprintf(hexBuf + hexPos, sizeof(hexBuf) - hexPos, "%02X ", probe[i]);
+
+        snprintf(msg, sizeof(msg), "InstallChatHook: ChatHandler at %p, prologue: %s", fnAddr, hexBuf);
+        WriteLog(LogLevel::Info, msg);
+
+        if (probe[0] == 0x00 || probe[0] == 0xCC)
+        {
+            snprintf(msg, sizeof(msg),
+                "Skipping ChatHandler hook at %p (unexpected bytes: %s).", fnAddr, hexBuf);
+            WriteLog(LogLevel::Warning, msg);
+            return FALSE;
+        }
+
+        // 12-byte x64 absolute jump: mov rax, Hook_ChatHandler; jmp rax
+        BYTE patch[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
+        uintptr_t hookAddr = (uintptr_t)&Hook_ChatHandler;
+        memcpy(patch + 2, &hookAddr, sizeof(hookAddr));
+
+        DWORD oldProtect = 0;
+        DWORD ignored = 0;
+        if (!VirtualProtect(fnAddr, sizeof(patch), PAGE_EXECUTE_READWRITE, &oldProtect))
+        {
+            snprintf(msg, sizeof(msg),
+                "VirtualProtect(RWX) failed at %p for ChatHandler hook (err=%lu).",
+                fnAddr, GetLastError());
+            WriteLog(LogLevel::Error, msg);
+            return FALSE;
+        }
+
+        // Save original bytes (first 12 bytes)
+        BYTE originalBytes[12];
+        memcpy(originalBytes, fnAddr, sizeof(originalBytes));
+
+        // Create trampoline: allocate executable memory
+        // Trampoline = original bytes + jump to original function + 12
+        BYTE* trampoline = (BYTE*)VirtualAlloc(NULL, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!trampoline)
+        {
+            snprintf(msg, sizeof(msg),
+                "VirtualAlloc failed for ChatHandler trampoline (err=%lu).", GetLastError());
+            WriteLog(LogLevel::Error, msg);
+            VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
+            return FALSE;
+        }
+
+        // Copy original bytes to trampoline
+        memcpy(trampoline, originalBytes, 12);
+
+        // Add jump to original function + 12 (skip overwritten bytes)
+        BYTE jmpBack[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
+        uintptr_t jmpBackAddr = (uintptr_t)(fnAddr + 12);
+        memcpy(jmpBack + 2, &jmpBackAddr, sizeof(jmpBackAddr));
+        memcpy(trampoline + 12, jmpBack, sizeof(jmpBack));
+
+        g_OriginalChatHandler = (tChatHandler)trampoline;
+
+        // Apply hook
+        memcpy(fnAddr, patch, sizeof(patch));
+        FlushInstructionCache(GetCurrentProcess(), fnAddr, sizeof(patch));
+
+        VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
+
+        g_ChatHookInstalled = TRUE;
+        snprintf(msg, sizeof(msg),
+            "Hooked ChatHandler at %p -> %p (prologue: %s, trampoline: %p)",
+            fnAddr, (void*)hookAddr, hexBuf, trampoline);
+        WriteLog(LogLevel::Info, msg);
+        return TRUE;
+    }
+
 
     DWORD WINAPI PatchThread(LPVOID)
         {
@@ -507,11 +728,14 @@ namespace {
 
             InstallAimProfileHook((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
 
-            InitChatTable((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
-            InstallBotNameHook();
-            IniConfig cfg;
+                        InitChatTable((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
+                        InstallBotNameHook();
+                        InstallChatHook();
+                        IniConfig cfg;
             ULONGLONG lastIniWriteTime = 0;
             SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
+            g_CurrentConfig = cfg; // Store initial config globally
+            g_ConfigLoaded = TRUE;
             ApplyChatTableFromConfig(cfg, true);
             SyncNameConfig(cfg);
             DWORD lastChatRotateTick = GetTickCount();
@@ -530,6 +754,7 @@ namespace {
                 {
                     WriteLog(LogLevel::Info, "Detected BotSettingsEnhanced.ini modification; reloading.");
                     SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
+                    g_CurrentConfig = cfg; // Update global config
                     ApplyChatTableFromConfig(cfg, true);
                     SyncNameConfig(cfg);
                     lastChatRotateTick = GetTickCount();
@@ -539,6 +764,7 @@ namespace {
             {
                 WriteLog(LogLevel::Warning, "BotSettingsEnhanced.ini missing; recreating defaults.");
                 SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
+                g_CurrentConfig = cfg; // Update global config
                 ApplyChatTableFromConfig(cfg, true);
                 SyncNameConfig(cfg);
                 lastChatRotateTick = GetTickCount();
@@ -549,6 +775,9 @@ namespace {
                 ApplyChatTableFromConfig(cfg, false);
                 lastChatRotateTick = GetTickCount();
             }
+
+            // Sync from global config (updated by chat commands)
+            cfg = g_CurrentConfig;
 
             const float* values = cfg.aim;
             unsigned int mask = cfg.patchMask & kDefaultMask;

@@ -73,4 +73,12 @@ std::wstring Utf8ToWide(const std::string& utf8);
 // Parse a bot identity mode string ("native"/"custom"/"custom_and_native" or 0/1/2).
 bool TryParseIdentityMode(const std::string& s, BotIdentityMode& outMode);
 
+// Update a single aim field value and persist to INI.
+bool UpdateAimValue(
+    const char* iniPath,
+    IniConfig& cfg,
+    int fieldIndex,
+    float value,
+    IniLogFn logFn = nullptr);
+
 

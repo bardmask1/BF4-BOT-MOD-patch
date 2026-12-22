@@ -269,6 +269,21 @@ bool TryParseIdentityMode(const std::string& s, BotIdentityMode& outMode)
     return false;
 }
 
+// Update a single aim field value and persist to INI.
+bool UpdateAimValue(
+    const char* iniPath,
+    IniConfig& cfg,
+    int fieldIndex,
+    float value,
+    IniLogFn logFn)
+{
+    if (fieldIndex < 0 || fieldIndex >= kAimFieldCount)
+        return false;
+
+    cfg.aim[fieldIndex] = value;
+    return WriteCleanIni(iniPath, cfg, logFn);
+}
+
 
 // ---------------------------------------------------------------------------
 bool WriteCleanIni(const char* iniPath, const IniConfig& cfg, IniLogFn logFn)
