@@ -26,7 +26,8 @@ enum class BotIdentityMode
 {
     Native = 0,
     Custom = 1,
-    CustomAndNative = 2
+    CustomAndNative = 2,
+    Off = 3
 };
 
 struct IniConfig
@@ -65,4 +66,11 @@ bool SyncAndLoadIni(
     IniConfig& outCfg,
     ULONGLONG& outLastWriteTime,
     IniLogFn logFn = nullptr);
+
+// UTF-8 <-> wide string conversions (used by chat command handling).
+std::wstring Utf8ToWide(const std::string& utf8);
+
+// Parse a bot identity mode string ("native"/"custom"/"custom_and_native" or 0/1/2).
+bool TryParseIdentityMode(const std::string& s, BotIdentityMode& outMode);
+
 

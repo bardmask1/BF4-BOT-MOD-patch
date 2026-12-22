@@ -11,6 +11,8 @@
 #include "IniConfig.h"
 
 #include <cctype>
+#include <errno.h>
+#include <io.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -113,17 +115,6 @@ namespace {
         return TrimAscii(s);
     }
 
-    std::wstring Utf8ToWide(const std::string& utf8)
-    {
-        if (utf8.empty())
-            return L"";
-        int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), NULL, 0);
-        if (len <= 0)
-            return L"";
-        std::wstring out(len, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), &out[0], len);
-        return out;
-    }
 
     std::string WideToUtf8(const std::wstring& wide)
     {
@@ -223,32 +214,11 @@ namespace {
         case BotIdentityMode::Native:          return 0u;
         case BotIdentityMode::Custom:          return 1u;
         case BotIdentityMode::CustomAndNative: return 2u;
+        case BotIdentityMode::Off:             return 3u;
         default:                               return 2u;
         }
     }
 
-    bool TryParseIdentityMode(const std::string& s, BotIdentityMode& outMode)
-    {
-        if (_stricmp(s.c_str(), "native") == 0 || _stricmp(s.c_str(), "0") == 0)
-        {
-            outMode = BotIdentityMode::Native;
-            return true;
-        }
-        if (_stricmp(s.c_str(), "custom") == 0 || _stricmp(s.c_str(), "1") == 0)
-        {
-            outMode = BotIdentityMode::Custom;
-            return true;
-        }
-        if (_stricmp(s.c_str(), "custom_and_native") == 0 ||
-            _stricmp(s.c_str(), "custom+native") == 0 ||
-            _stricmp(s.c_str(), "both") == 0 ||
-            _stricmp(s.c_str(), "2") == 0)
-        {
-            outMode = BotIdentityMode::CustomAndNative;
-            return true;
-        }
-        return false;
-    }
 
     ULONGLONG QueryLastWriteTime(const char* iniPath)
     {
@@ -259,7 +229,48 @@ namespace {
     }
 
 } // namespace
+std::wstring Utf8ToWide(const std::string& utf8)
+{
+    if (utf8.empty())
+        return L"";
+    int len = MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), NULL, 0);
+    if (len <= 0)
+        return L"";
+    std::wstring out(len, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8.c_str(), (int)utf8.size(), &out[0], len);
+    return out;
+}
 
+bool TryParseIdentityMode(const std::string& s, BotIdentityMode& outMode)
+{
+    if (_stricmp(s.c_str(), "native") == 0 || _stricmp(s.c_str(), "0") == 0)
+    {
+        outMode = BotIdentityMode::Native;
+        return true;
+    }
+    if (_stricmp(s.c_str(), "custom") == 0 || _stricmp(s.c_str(), "1") == 0)
+    {
+        outMode = BotIdentityMode::Custom;
+        return true;
+    }
+    if (_stricmp(s.c_str(), "custom_and_native") == 0 ||
+        _stricmp(s.c_str(), "custom+native") == 0 ||
+        _stricmp(s.c_str(), "both") == 0 ||
+        _stricmp(s.c_str(), "2") == 0)
+    {
+        outMode = BotIdentityMode::CustomAndNative;
+        return true;
+    }
+    if (_stricmp(s.c_str(), "off") == 0 || _stricmp(s.c_str(), "3") == 0)
+    {
+        outMode = BotIdentityMode::Off;
+        return true;
+    }
+    return false;
+}
+
+
+// ---------------------------------------------------------------------------
 bool WriteCleanIni(const char* iniPath, const IniConfig& cfg, IniLogFn logFn)
 {
     FILE* f = fopen(iniPath, "wb");
@@ -297,7 +308,7 @@ bool WriteCleanIni(const char* iniPath, const IniConfig& cfg, IniLogFn logFn)
     fprintf(f, "patch_mask=%u\n\n", cfg.patchMask);
 
     fprintf(f, "[BotNames]\n");
-    fprintf(f, "; Mode options: 0-native, 1-custom, 2-custom_and_native\n");
+    fprintf(f, "; Mode options: 0-native, 1-custom, 2-custom_and_native, 3 - off/no tags\n");
     fprintf(f, "names_mode=%u\n", IdentityModeToInt(cfg.namesMode));
     fprintf(f, "tags_mode=%u\n", IdentityModeToInt(cfg.tagsMode));
     fprintf(f, "; Custom bot names (name1, name2, ...)\n");
@@ -335,6 +346,8 @@ bool WriteCleanIni(const char* iniPath, const IniConfig& cfg, IniLogFn logFn)
         fprintf(f, "\n");
     }
 
+    fflush(f);
+    _commit(fileno(f));
     fclose(f);
     return true;
 }
@@ -633,4 +646,6 @@ bool SyncAndLoadIni(
     outLastWriteTime = QueryLastWriteTime(iniPath);
     return true;
 }
+
+
 

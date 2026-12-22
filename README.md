@@ -44,6 +44,26 @@ The generated `BotSettingsEnhanced.ini` contains these sections:
 
 Missing or invalid settings are auto-filled with defaults and the file is rewritten on load.
 
+## In-Game Chat Commands
+
+Players can change bot aim settings from in-game chat.
+Type any of the following commands in chat (all start with !):
+
+| Command | Description |
+|---------|-------------|
+| !fov <value> | Set target acquisition field of view in degrees. |
+| !response <value> | Set aim smoothing / response time in seconds (lower = snappier). |
+| !reaction <value> | Set reaction delay before engaging in seconds. |
+| !yaw <value> | Set horizontal aim speed (rad/s). |
+| !pitch <value> | Set vertical aim speed (rad/s). |
+| !lock <value> | Set target lock stickiness / scoring bias. |
+| !fire_tolerance <value> | Set angular error tolerance before firing. |
+| !fire_radius <value> | Set aim radius around target to allow firing. |
+
+Each command takes effect **immediately** in live memory and is **saved
+automatically to BotSettingsEnhanced.ini**. The corresponding aim field is also enabled in the patch mask so
+the override is active.
+
 ## Building
 
 This is a native C++ project. Build `dinput8.cpp` together with `IniConfig.cpp`/`IniConfig.h` as a DLL for x64 Release. The output `dinput8.dll` is the proxy DLL to install.
