@@ -81,10 +81,17 @@ The [BotNames] section supports these modes for both names_mode and tags_mode:
 | 3 | off | Disable completely (names only, no tags) |
 
 Setting tags_mode=off (or 3) will assign custom names to bots but leave clan tags empty.
+names_mode=off (or 3) is not supported, as the game requires bots to have names.
 
 ## Building
 
 This is a native C++ project. Build dinput8.cpp together with IniConfig.cpp/IniConfig.h as a DLL for x64 Release. The output dinput8.dll is the proxy DLL to install.
+
+## Known Issues
+
+- Bots tend to spam grenades and launchers if aim settings are set too easy and the launcher settings allow bots to use grenades and launchers.
+- dinput8_bf4hook.log is no longer created or used. working on fixing this issue, its not major and doesnt affect gameplay.
+- p-a-s launcher shows a read only portion showing fov, reaction, response, yaw, pitch, bias, tolerance, radius. These values do not update to show what settings they actually are, the launcher appears to read these values from the dinput8_bf4hook.log, which is broken. This is a minor issue and does not affect gameplay, only the launcher display.
 
 ## Credits
 
