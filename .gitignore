@@ -6,6 +6,9 @@
 #ref folder
 reference/
 
+# old source directory (not part of the repo)
+old source/
+
 # User-specific files
 *.rsuser
 *.suo
