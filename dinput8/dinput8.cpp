@@ -958,58 +958,25 @@ namespace {
                 cfg = g_CurrentConfig;
 
                 const float* values = cfg.aim;
-                unsigned int mask = cfg.patchMask & kDefaultMask;
-
-                float current[kAimFieldCount] = {};
-                memcpy(current, targetAddr, sizeof(current));
-
-                float target[kAimFieldCount] = {};
-                memcpy(target, current, sizeof(target));
+                unsigned int mask = 0xFF; // All 8 fields enabled
 
                 BOOL iniChanged = !initialized || (mask != prevMask) ||
                     (memcmp(values, prevValues, sizeof(values)) != 0);
-
-                BOOL memDiffers = FALSE;
-                char diffBuf[512] = {};
-                int pos = snprintf(diffBuf, sizeof(diffBuf), "DIFF at %p: ", targetAddr);
-
-                for (int i = 0; i < kAimFieldCount; i++)
-                {
-                    if ((mask & (1u << i)) == 0)
-                        continue;
-
-                    target[i] = values[i];
-                    if (memcmp(&current[i], &target[i], sizeof(float)) != 0)
-                    {
-                        memDiffers = TRUE;
-                        if (pos < (int)sizeof(diffBuf) - 48)
-                        {
-                            pos += snprintf(diffBuf + pos, sizeof(diffBuf) - pos,
-                                "[%d:%s %.4f->%.4f] ", i, kFieldNames[i], current[i], target[i]);
-                        }
-                    }
-                }
 
                 if (!initialized)
                 {
                     AcquireSRWLockExclusive(&g_AimLock);
                     for (int i = 0; i < kAimFieldCount; i++)
-                        g_ActiveAimValues[i] = ((mask & (1u << i)) != 0) ? values[i] : kDefaultAimValues[i];
+                        g_ActiveAimValues[i] = values[i];
                     ReleaseSRWLockExclusive(&g_AimLock);
 
-                    LogFloatBlock(LogLevel::Info, "INIT_MEM", current);
-                    LogFloatBlock(LogLevel::Info, "INIT_INI", values);
-
-                    // Use epsilon-gated write for initial write too
+                    // Initial write to memory (epsilon-gated)
                     BOOL anyWritten = FALSE;
                     for (int i = 0; i < kAimFieldCount; i++)
                     {
-                        if ((mask & (1u << i)) != 0)
+                        if (EpsilonWriteFloat((float*)&targetAddr[i], values[i], 0.001f))
                         {
-                            if (EpsilonWriteFloat((float*)&targetAddr[i], target[i], 0.001f))
-                            {
-                                anyWritten = TRUE;
-                            }
+                            anyWritten = TRUE;
                         }
                     }
                     if (anyWritten)
@@ -1021,41 +988,31 @@ namespace {
                     prevMask = mask;
                     initialized = TRUE;
                 }
-                else if (iniChanged || memDiffers)
+                else if (iniChanged)
                 {
-                    if (iniChanged)
-                    {
-                        AcquireSRWLockExclusive(&g_AimLock);
-                        for (int i = 0; i < kAimFieldCount; i++)
-                            g_ActiveAimValues[i] = ((mask & (1u << i)) != 0) ? values[i] : kDefaultAimValues[i];
-                        ReleaseSRWLockExclusive(&g_AimLock);
+                    AcquireSRWLockExclusive(&g_AimLock);
+                    for (int i = 0; i < kAimFieldCount; i++)
+                        g_ActiveAimValues[i] = values[i];
+                    ReleaseSRWLockExclusive(&g_AimLock);
 
-                        char mBuf[160];
-                        snprintf(mBuf, sizeof(mBuf), "INI_CHANGE mask=0x%X (was 0x%X)", mask, prevMask);
-                        WriteLog(LogLevel::Info, mBuf);
-                        LogFloatBlock(LogLevel::Info, "  NEW_INI", values);
-                        InvalidateAimProfileCache(-1); // Invalidate cache on config change
-                    }
-                    if (memDiffers)
-                    {
-                        WriteLog(LogLevel::Warning, diffBuf);
-                    }
+                    char mBuf[160];
+                    snprintf(mBuf, sizeof(mBuf), "INI_CHANGE (all fields)");
+                    WriteLog(LogLevel::Info, mBuf);
+                    LogFloatBlock(LogLevel::Info, "  NEW_INI", values);
+                    InvalidateAimProfileCache(-1); // Invalidate cache on config change
 
-                    // Use epsilon-gated writes
+                    // Write updated values to memory (epsilon-gated)
                     BOOL anyWritten2 = FALSE;
                     for (int i = 0; i < kAimFieldCount; i++)
                     {
-                        if ((mask & (1u << i)) != 0)
+                        if (EpsilonWriteFloat((float*)&targetAddr[i], values[i], 0.001f))
                         {
-                            if (EpsilonWriteFloat((float*)&targetAddr[i], target[i], 0.001f))
-                            {
-                                anyWritten2 = TRUE;
-                            }
+                            anyWritten2 = TRUE;
                         }
                     }
                     if (anyWritten2)
                     {
-                        WriteLog(LogLevel::Info, memDiffers ? "Aim values updated (epsilon-gated, refire_diff)" : "Aim values updated (epsilon-gated, ini_sync)");
+                        WriteLog(LogLevel::Info, "Aim values updated (epsilon-gated, ini_sync)");
                     }
 
                     memcpy(prevValues, values, sizeof(prevValues));

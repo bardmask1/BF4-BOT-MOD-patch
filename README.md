@@ -4,7 +4,7 @@ A proxy dinput8.dll for Battlefield 4 that enhances LAN bot behavior. It interce
 
 ## Features
 
-- **Aim tuning** - Override the game's aim profile values per field:
+- **Aim tuning** - Override the game's aim profile values per field (all 8 fields always active):
   - fov_degrees - Target acquisition field of view
   - response_seconds - Aim smoothing / response time (lower = snappier)
   - reaction_seconds - Reaction delay before engaging
@@ -13,7 +13,6 @@ A proxy dinput8.dll for Battlefield 4 that enhances LAN bot behavior. It interce
   - lock_bias - Target lock stickiness / scoring bias
   - fire_tolerance - Angular error tolerance before firing
   - fire_radius - Aim radius around target to allow firing
-- **Patch mask** - A bitmask (patch_mask) controls which of the 8 aim fields are actually overridden (255 = all fields).
 - **Custom bot names & tags** - Define your own bot names and clan tags, with identity modes:
   - 0 = native (game defaults)
   - 1 = custom only
@@ -44,7 +43,7 @@ A proxy dinput8.dll for Battlefield 4 that enhances LAN bot behavior. It interce
 
 The generated BotSettingsEnhanced.ini contains these sections:
 
-- [BotAim] - The 8 aim fields plus patch_mask bitmask.
+- [BotAim] - The 8 aim fields (all always active, no patch mask).
 - [BotNames] - names_mode, tags_mode, and name1, name2, ... / tag1, tag2, ... entries.
 - [BotChat] - enable_custom_chat and rotate_interval_ms.
 - [BotChat.<topic>] - One section per chat topic with line1, line2, ... entries.
@@ -92,6 +91,37 @@ This is a native C++ project. Build dinput8.cpp together with IniConfig.cpp/IniC
 - Bots tend to spam grenades and launchers if aim settings are set too easy and the launcher settings allow bots to use grenades and launchers.
 - dinput8_bf4hook.log is no longer created or used. working on fixing this issue, its not major and doesnt affect gameplay.
 - p-a-s launcher shows a read only portion showing fov, reaction, response, yaw, pitch, bias, tolerance, radius. These values do not update to show what settings they actually are, the launcher appears to read these values from the dinput8_bf4hook.log, which is broken. This is a minor issue and does not affect gameplay, only the launcher display.
+
+## BotSettingsEnhanced Editor (BotSettingsEditor)
+
+A standalone ImGui-based GUI editor for the BotSettingsEnhanced.ini configuration file. Provides a visual interface to edit all bot settings without manually editing the INI file.
+
+### Features
+
+- **Edit all bot settings visually** - No need to manually edit the INI file
+- **Aim settings** - Adjust all 8 aim parameters (FOV, response time, reaction delay, yaw/pitch rates, lock bias, fire tolerance, fire radius) with helpful descriptions and reset-to-default buttons
+- **Bot names & tags** - Manage custom bot names and clan tags, choose between native, custom, or combined modes
+- **Bot chat** - Configure custom chat lines for 10 different topics (flag events, ticket pressure, kill/death streaks, etc.), with rotation support for topics with more than 6 lines
+- **Save & generate** - Save changes to the INI or generate a fresh default configuration
+- **Exit protection** - Warns about unsaved changes when closing
+
+### Building
+
+The editor is a separate project in the solution (BotSettingsEditor.vcxproj). Build for x64 Release. Requires:
+- DirectX 11
+- ImGui (docking branch)
+- Windows SDK
+
+The output is BotSettingsEditor.exe - a standalone GUI application.
+
+### Usage
+
+1. Run BotSettingsEditor.exe
+2. It will auto-detect BotSettingsEnhanced.ini in the current directory or generate a default one if missing.
+3. click "Generate Default INI" to restore all settings to defaults if needed
+4. Edit settings in the three panels
+5. Click "Save" to write changes to the INI file
+6. Changes are picked up automatically by the dinput8 mod when the game is running
 
 ## Credits
 

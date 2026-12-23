@@ -17,67 +17,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-const char* const kFieldNames[kAimFieldCount] = {
-    "fov_degrees",
-    "response_seconds",
-    "reaction_seconds",
-    "yaw_rate",
-    "pitch_rate",
-    "lock_bias",
-    "fire_tolerance",
-    "fire_radius"
-};
-
-const float kDefaultIniAimValues[kAimFieldCount] = {
-    75.0f, // fov_degrees
-    0.3f,   // response_seconds
-    0.8f,   // reaction_seconds
-    4.0f,   // yaw_rate
-    3.0f,   // pitch_rate
-    0.4f,  // lock_bias
-    0.06f,  // fire_tolerance
-    0.5f    // fire_radius
-};
-
-const char* const kChatTopicNames[kChatTopicCount] = {
-    "flag_captured",
-    "flag_lost",
-    "flag_contested",
-    "ticket_pressure",
-    "gap_closing",
-    "close_finish",
-    "death_run",
-    "kill_run",
-    "human_reply",
-    "active_firefight"
-};
-
-const char* const kChatTopicComments[kChatTopicCount] = {
-    "Bots say these after capturing an objective",
-    "Bots say these after losing an objective",
-    "Bots say these while fighting over a contested flag",
-    "Bots say these when team is under ticket pressure",
-    "Bots say these when closing a ticket gap",
-    "Bots say these when match is close to finishing",
-    "Bots say these after death streaks / rough spawns",
-    "Bots say these after kill streaks / good runs",
-    "Bots say these when replying to human chat",
-    "Bots say these during active firefights"
-};
-
-static const wchar_t* const kFallbackChatDefaults[kChatTopicCount][kChatSlotsPerTopic] = {
-    { L"got the flag", L"nice, that's ours", L"finally got it", L"nice cap", L"that helped", L"ok, next one" },
-    { L"lost a flag", L"ah, lost that one", L"we just lost a point", L"need that flag back", L"one down", L"that one's gone" },
-    { L"still fighting over this flag", L"they're taking this one", L"could use a hand on the flag", L"this point's getting messy", L"need help holding this", L"not holding this one alone" },
-    { L"tickets aren't looking great", L"we're behind on tickets", L"got a gap to close", L"need to turn this around", L"still time to turn this", L"this is slipping away" },
-    { L"gap's closing", L"we're pulling it back", L"this is looking better", L"ok, still in this", L"not over yet", L"we can bring this back" },
-    { L"this one's close", L"every ticket now", L"could go either way", L"just a few more", L"don't throw this", L"close finish" },
-    { L"rough few spawns", L"can't catch a break", L"need a different approach", L"ok, that isn't working", L"rough stretch", L"time to try something else" },
-    { L"that went better", L"finally a decent run", L"ok, getting somewhere", L"needed that", L"good run for once", L"I'll take that" },
-    { L"hard to tell from chat", L"save a clip if it looked wrong", L"couldn't tell from here", L"worth checking a replay", L"a clip would help", L"didn't see it myself" },
-    { L"they're putting up a fight", L"getting pretty busy over here", L"this fight isn't letting up", L"bit of a scrap over here", L"still trading shots here", L"they're keeping us busy" }
-};
-
 namespace {
 
     std::string TrimAscii(const std::string& s)
@@ -176,36 +115,6 @@ namespace {
         }
         return -1;
     }
-
-    static const char* const kDefaultBotNames[] = {
-        "ViperActual", "IronSight_9", "ZeroDarkMike", "DeadDrop",
-        "Rifleman_4", "RedlineOps", "DustoffSix", "ClaymoreKid",
-        "KestrelActual", "ColdBore", "Overwatch_02", "TarmacGhost",
-        "GridSquare", "BreacherOne", "StaticLine", "NightShift_7",
-        "BravoLead", "KiloTwo", "Crosshair_7", "GhostRecon9",
-        "SteelRain", "Foxtrot_4", "Blackout_88", "Sidewinder",
-        "Longshot_11", "Maverick_06", "Hardpoint", "Pointman_3",
-        "Watchtower", "Sandbag_6", "RidgeRunner", "VectorSix",
-        "SgtSalty", "C4_Delivery", "RoofCampers", "ReviveMePlz",
-        "AmmoBoxGuy", "NoScopeNate", "RPG_Taxi", "LagSwitchDan",
-        "SpotterMark", "JetRammer", "TicketBleed", "DefibHero",
-        "ScopeGlint", "MortarSpam", "FlankRoute", "SpawnBeacon",
-        "TracerRound", "DropZone_8", "BreachCharge", "Flashbang_2",
-        "ReconDrift", "ShellShocked", "LockOnAlarm", "Suppressor_5",
-        "Killzone_09", "MuzzleFlash", "ChaffFlare", "BipodDeployed",
-        "TacticalReload", "Hitmarker_X", "CantedSight", "FragOut_7"
-    };
-
-    static const char* const kDefaultBotTags[] = {
-        "PTFO",
-        "SQD",
-        "USMC",
-        "RU",
-        "CN",
-        "RUSH",
-        "HC",
-        "LOCK"
-    };
 
     unsigned int IdentityModeToInt(BotIdentityMode mode)
     {
@@ -318,9 +227,7 @@ bool WriteCleanIni(const char* iniPath, const IniConfig& cfg, IniLogFn logFn)
     fprintf(f, "; Angular error tolerance before firing\n");
     fprintf(f, "fire_tolerance=%.4g\n", cfg.aim[6]);
     fprintf(f, "; Aim radius around target to allow firing\n");
-    fprintf(f, "fire_radius=%.4g\n", cfg.aim[7]);
-    fprintf(f, "; Bitmask of which fields above to override (255 = all 8 fields)\n");
-    fprintf(f, "patch_mask=%u\n\n", cfg.patchMask);
+    fprintf(f, "fire_radius=%.4g\n\n", cfg.aim[7]);
 
     fprintf(f, "[BotNames]\n");
     fprintf(f, "; Mode options: 0-native, 1-custom, 2-custom_and_native, 3 - off/no tags\n");
@@ -429,7 +336,6 @@ bool SyncAndLoadIni(
     }
 
     bool seenAim[kAimFieldCount] = {};
-    bool seenMask = false;
     bool seenChatEnable = false;
     bool seenChatRotate = false;
     bool seenNamesMode = false;
@@ -510,23 +416,7 @@ bool SyncAndLoadIni(
             }
             if (!matched)
             {
-                if (_stricmp(key.c_str(), "patch_mask") == 0)
-                {
-                    unsigned int mv = 0;
-                    if (TryParseUInt(val, mv) && !seenMask)
-                    {
-                        outCfg.patchMask = mv;
-                        seenMask = true;
-                    }
-                    else
-                    {
-                        needsRewrite = true;
-                    }
-                }
-                else
-                {
-                    needsRewrite = true;
-                }
+                needsRewrite = true;
             }
         }
         else if (_stricmp(currentSection.c_str(), "BotChat") == 0)
@@ -626,7 +516,7 @@ bool SyncAndLoadIni(
         if (!seenAim[i])
             needsRewrite = true;
     }
-    if (!seenMask || !seenChatEnable || !seenChatRotate || !seenNamesMode || !seenTagsMode)
+    if (!seenChatEnable || !seenChatRotate || !seenNamesMode || !seenTagsMode)
         needsRewrite = true;
 
     if (!parsedNames.empty())
