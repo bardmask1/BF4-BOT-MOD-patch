@@ -19,6 +19,10 @@
 #include <string.h>
 #include <string>
 #include <vector>
+#include <mutex>
+#include <queue>
+#include <thread>
+#include <atomic>
 
 #pragma comment(lib, "psapi.lib")
 
@@ -27,6 +31,9 @@
 #pragma comment(linker, "/export:DllGetClassObject=Proxy_DllGetClassObject")
 #pragma comment(linker, "/export:DllRegisterServer=Proxy_DllRegisterServer")
 #pragma comment(linker, "/export:DllUnregisterServer=Proxy_DllUnregisterServer")
+
+// Global log path (accessible from OptimizationPatch.cpp)
+char g_LogPath[MAX_PATH] = {};
 
 namespace {
 
@@ -70,12 +77,128 @@ namespace {
     DWORD g_ChatRngState = 0x13572468u;
 
     char g_IniPath[MAX_PATH] = {};
-    char g_LogPath[MAX_PATH] = {};
     char g_OrigDllPath[MAX_PATH] = {};
 
     // Global config for chat command persistence
     IniConfig g_CurrentConfig;
     BOOL g_ConfigLoaded = FALSE;
+
+    // ============================================================================
+    // Patch Optimizations (internal to proxy DLL)
+    // ============================================================================
+
+    // Aim Profile Cache
+    static float g_CachedAimProfiles[8][8] = {}; // [category][field]
+    static bool g_AimProfileDirty[8] = { true, true, true, true, true, true, true, true };
+    static SRWLOCK g_AimProfileCacheLock = SRWLOCK_INIT;
+
+    // Async Logging
+    static std::queue<std::string> g_LogQueue;
+    static std::mutex g_LogQueueMutex;
+    static std::thread g_LogThread;
+    static std::atomic<bool> g_LogThreadRunning{ false };
+    static FILE* g_LogFile = nullptr;
+    static std::atomic<int> g_LogQueueDropped{ 0 };
+
+    // Aim Profile Cache functions
+    void InvalidateAimProfileCache(int category) {
+        AcquireSRWLockExclusive(&g_AimProfileCacheLock);
+        if (category == -1) {
+            for (int i = 0; i < 8; i++) g_AimProfileDirty[i] = true;
+        } else if (category >= 0 && category < 8) {
+            g_AimProfileDirty[category] = true;
+        }
+        ReleaseSRWLockExclusive(&g_AimProfileCacheLock);
+    }
+
+    float* GetCachedAimProfile(int category, float* outProfile) {
+        AcquireSRWLockShared(&g_AimProfileCacheLock);
+        if (!g_AimProfileDirty[category]) {
+            memcpy(outProfile, g_CachedAimProfiles[category], sizeof(float) * 8);
+            ReleaseSRWLockShared(&g_AimProfileCacheLock);
+            return outProfile;
+        }
+        ReleaseSRWLockShared(&g_AimProfileCacheLock);
+        return nullptr; // Cache miss
+    }
+
+    void UpdateAimProfileCache(int category, const float* profile) {
+        AcquireSRWLockExclusive(&g_AimProfileCacheLock);
+        memcpy(g_CachedAimProfiles[category], profile, sizeof(float) * 8);
+        g_AimProfileDirty[category] = false;
+        ReleaseSRWLockExclusive(&g_AimProfileCacheLock);
+    }
+
+    // Epsilon-Gated Write
+    bool EpsilonWriteFloat(float* address, float newValue, float epsilon) {
+        float current = *address;
+        if (fabsf(current - newValue) <= epsilon) {
+            return false; // Skip write - value hasn't meaningfully changed
+        }
+        *address = newValue;
+        return true;
+    }
+
+    // Async Logging functions
+    static void LogThreadFunc() {
+        g_LogFile = fopen(g_LogPath, "a");
+        if (!g_LogFile) {
+            g_LogFile = stdout;
+        }
+
+        while (g_LogThreadRunning.load()) {
+            std::string msg;
+            {
+                std::lock_guard<std::mutex> lock(g_LogQueueMutex);
+                if (!g_LogQueue.empty()) {
+                    msg = std::move(g_LogQueue.front());
+                    g_LogQueue.pop();
+                }
+            }
+
+            if (!msg.empty()) {
+                fwrite(msg.c_str(), 1, msg.size(), g_LogFile);
+                fflush(g_LogFile);
+            } else {
+                Sleep(10);
+            }
+        }
+
+        if (g_LogFile && g_LogFile != stdout) {
+            fclose(g_LogFile);
+            g_LogFile = nullptr;
+        }
+    }
+
+    void InitializeAsyncLogging() {
+        if (g_LogThreadRunning.load()) return;
+        g_LogThreadRunning.store(true);
+        g_LogThread = std::thread(LogThreadFunc);
+    }
+
+    void ShutdownAsyncLogging() {
+        if (!g_LogThreadRunning.load()) return;
+        g_LogThreadRunning.store(false);
+        if (g_LogThread.joinable()) {
+            g_LogThread.join();
+        }
+    }
+
+    void AsyncLog(LogLevel level, const char* msg) {
+        SYSTEMTIME t;
+        GetLocalTime(&t);
+        const char* tag = (level == LogLevel::Info) ? "INFO" : (level == LogLevel::Warning) ? "WARNING" : "ERROR";
+
+        char buf[512];
+        snprintf(buf, sizeof(buf), "[%02d:%02d:%02d] [%s] %s\n", t.wHour, t.wMinute, t.wSecond, tag, msg);
+
+        std::lock_guard<std::mutex> lock(g_LogQueueMutex);
+        if ((int)g_LogQueue.size() < 1000) {
+            g_LogQueue.push(buf);
+        } else {
+            g_LogQueueDropped.fetch_add(1);
+        }
+    }
 
     typedef HRESULT(WINAPI* tDirectInput8Create)(
         HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN
@@ -372,6 +495,40 @@ namespace {
 
     uint32_t* __fastcall Hook_GetAimProfile(uint32_t* outProfile, int category)
     {
+        // Try aim profile cache first (patch optimization - always enabled)
+        if (category >= 0 && category < 8)
+        {
+            float cachedProfile[8];
+            if (GetCachedAimProfile(category, cachedProfile))
+            {
+                memcpy(outProfile, cachedProfile, sizeof(float) * 8);
+                // Preserve original per-category sway/spread fields at indices 8..10
+                outProfile[8] = 0x3c75c28f;  // 0.015f
+                outProfile[9] = 0x3a51b717;  // 0.0008f
+                outProfile[10] = 0x3d0f5c29; // 0.035f
+
+                if (category == 2)
+                {
+                    outProfile[9] = 0x3a9d4952;  // 0.0012f
+                }
+                else if (category == 3)
+                {
+                    outProfile[10] = 0x3d3851ec; // 0.045f
+                }
+                else if (category == 4)
+                {
+                    outProfile[10] = 0x3d75c28f; // 0.06f
+                    outProfile[9] = 0x3a83126f;  // 0.001f
+                }
+                else if (category == 0)
+                {
+                    outProfile[9] = 0;           // 0.0f
+                    outProfile[10] = 0x3d75c28f; // 0.06f
+                }
+                return outProfile;
+            }
+        }
+
         float localAim[kAimFieldCount];
         AcquireSRWLockShared(&g_AimLock);
         memcpy(localAim, g_ActiveAimValues, sizeof(localAim));
@@ -401,6 +558,12 @@ namespace {
         {
             outProfile[9] = 0;           // 0.0f
             outProfile[10] = 0x3d75c28f; // 0.06f
+        }
+
+        // Update cache for next time (patch optimization - always enabled)
+        if (category >= 0 && category < 8)
+        {
+            UpdateAimProfileCache(category, localAim);
         }
 
         return outProfile;
@@ -550,6 +713,9 @@ namespace {
                     AcquireSRWLockExclusive(&g_AimLock);
                     g_ActiveAimValues[fieldIndex] = value;
                     ReleaseSRWLockExclusive(&g_AimLock);
+
+                    // Invalidate aim profile cache for all categories since aim values changed
+                    InvalidateAimProfileCache(-1);
 
                     // Update global config and write to INI
                     if (g_ConfigLoaded)
@@ -728,155 +894,188 @@ namespace {
 
             InstallAimProfileHook((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
 
-                        InitChatTable((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
-                        InstallBotNameHook();
-                        InstallChatHook();
-                        IniConfig cfg;
+            InitChatTable((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
+            InstallBotNameHook();
+            InstallChatHook();
+
+            IniConfig cfg;
             ULONGLONG lastIniWriteTime = 0;
             SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
             g_CurrentConfig = cfg; // Store initial config globally
             g_ConfigLoaded = TRUE;
             ApplyChatTableFromConfig(cfg, true);
             SyncNameConfig(cfg);
+
+            // Initialize patch optimizations (async logging)
+            InitializeAsyncLogging();
+
             DWORD lastChatRotateTick = GetTickCount();
 
-        float prevValues[kAimFieldCount] = {};
-        unsigned int prevMask = 0;
-        BOOL initialized = FALSE;
+            float prevValues[kAimFieldCount] = {};
+            unsigned int prevMask = 0;
+            BOOL initialized = FALSE;
 
-        while (TRUE)
-        {
-            WIN32_FILE_ATTRIBUTE_DATA fad = {};
-            if (GetFileAttributesExA(g_IniPath, GetFileExInfoStandard, &fad))
+            while (TRUE)
             {
-                ULONGLONG curWriteTime = ((ULONGLONG)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
-                if (curWriteTime != lastIniWriteTime)
+                WIN32_FILE_ATTRIBUTE_DATA fad = {};
+                if (GetFileAttributesExA(g_IniPath, GetFileExInfoStandard, &fad))
                 {
-                    WriteLog(LogLevel::Info, "Detected BotSettingsEnhanced.ini modification; reloading.");
+                    ULONGLONG curWriteTime = ((ULONGLONG)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
+                    if (curWriteTime != lastIniWriteTime)
+                    {
+                        WriteLog(LogLevel::Info, "Detected BotSettingsEnhanced.ini modification; reloading.");
+                        SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
+                        g_CurrentConfig = cfg; // Update global config
+                        ApplyChatTableFromConfig(cfg, true);
+                        SyncNameConfig(cfg);
+
+                        // Invalidate aim profile cache on config change
+                        InvalidateAimProfileCache(-1); // Invalidate all categories
+
+                        lastChatRotateTick = GetTickCount();
+                    }
+                }
+                else
+                {
+                    WriteLog(LogLevel::Warning, "BotSettingsEnhanced.ini missing; recreating defaults.");
                     SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
                     g_CurrentConfig = cfg; // Update global config
                     ApplyChatTableFromConfig(cfg, true);
                     SyncNameConfig(cfg);
+
+                    InvalidateAimProfileCache(-1);
+
                     lastChatRotateTick = GetTickCount();
                 }
-            }
-            else
-            {
-                WriteLog(LogLevel::Warning, "BotSettingsEnhanced.ini missing; recreating defaults.");
-                SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
-                g_CurrentConfig = cfg; // Update global config
-                ApplyChatTableFromConfig(cfg, true);
-                SyncNameConfig(cfg);
-                lastChatRotateTick = GetTickCount();
-            }
 
-            if (cfg.enableCustomChat && (GetTickCount() - lastChatRotateTick >= cfg.chatRotateIntervalMs))
-            {
-                ApplyChatTableFromConfig(cfg, false);
-                lastChatRotateTick = GetTickCount();
-            }
-
-            // Sync from global config (updated by chat commands)
-            cfg = g_CurrentConfig;
-
-            const float* values = cfg.aim;
-            unsigned int mask = cfg.patchMask & kDefaultMask;
-
-            float current[kAimFieldCount] = {};
-            memcpy(current, targetAddr, sizeof(current));
-
-            float target[kAimFieldCount] = {};
-            memcpy(target, current, sizeof(target));
-
-            BOOL iniChanged = !initialized || (mask != prevMask) ||
-                (memcmp(values, prevValues, sizeof(values)) != 0);
-
-            BOOL memDiffers = FALSE;
-            char diffBuf[512] = {};
-            int pos = snprintf(diffBuf, sizeof(diffBuf), "DIFF at %p: ", targetAddr);
-
-            for (int i = 0; i < kAimFieldCount; i++)
-            {
-                if ((mask & (1u << i)) == 0)
-                    continue;
-
-                target[i] = values[i];
-                if (memcmp(&current[i], &target[i], sizeof(float)) != 0)
+                if (cfg.enableCustomChat && (GetTickCount() - lastChatRotateTick >= cfg.chatRotateIntervalMs))
                 {
-                    memDiffers = TRUE;
-                    if (pos < (int)sizeof(diffBuf) - 48)
+                    ApplyChatTableFromConfig(cfg, false);
+                    lastChatRotateTick = GetTickCount();
+                }
+
+                // Sync from global config (updated by chat commands)
+                cfg = g_CurrentConfig;
+
+                const float* values = cfg.aim;
+                unsigned int mask = cfg.patchMask & kDefaultMask;
+
+                float current[kAimFieldCount] = {};
+                memcpy(current, targetAddr, sizeof(current));
+
+                float target[kAimFieldCount] = {};
+                memcpy(target, current, sizeof(target));
+
+                BOOL iniChanged = !initialized || (mask != prevMask) ||
+                    (memcmp(values, prevValues, sizeof(values)) != 0);
+
+                BOOL memDiffers = FALSE;
+                char diffBuf[512] = {};
+                int pos = snprintf(diffBuf, sizeof(diffBuf), "DIFF at %p: ", targetAddr);
+
+                for (int i = 0; i < kAimFieldCount; i++)
+                {
+                    if ((mask & (1u << i)) == 0)
+                        continue;
+
+                    target[i] = values[i];
+                    if (memcmp(&current[i], &target[i], sizeof(float)) != 0)
                     {
-                        pos += snprintf(diffBuf + pos, sizeof(diffBuf) - pos,
-                            "[%d:%s %.4f->%.4f] ", i, kFieldNames[i], current[i], target[i]);
+                        memDiffers = TRUE;
+                        if (pos < (int)sizeof(diffBuf) - 48)
+                        {
+                            pos += snprintf(diffBuf + pos, sizeof(diffBuf) - pos,
+                                "[%d:%s %.4f->%.4f] ", i, kFieldNames[i], current[i], target[i]);
+                        }
                     }
                 }
-            }
 
-            if (!initialized)
-            {
-                AcquireSRWLockExclusive(&g_AimLock);
-                for (int i = 0; i < kAimFieldCount; i++)
-                    g_ActiveAimValues[i] = ((mask & (1u << i)) != 0) ? values[i] : kDefaultAimValues[i];
-                ReleaseSRWLockExclusive(&g_AimLock);
-
-                LogFloatBlock(LogLevel::Info, "INIT_MEM", current);
-                LogFloatBlock(LogLevel::Info, "INIT_INI", values);
-                WriteAndVerifyBlock(targetAddr, target, "initial");
-
-                memcpy(prevValues, values, sizeof(prevValues));
-                prevMask = mask;
-                initialized = TRUE;
-            }
-            else if (iniChanged || memDiffers)
-            {
-                if (iniChanged)
+                if (!initialized)
                 {
                     AcquireSRWLockExclusive(&g_AimLock);
                     for (int i = 0; i < kAimFieldCount; i++)
                         g_ActiveAimValues[i] = ((mask & (1u << i)) != 0) ? values[i] : kDefaultAimValues[i];
                     ReleaseSRWLockExclusive(&g_AimLock);
 
-                    char mBuf[160];
-                    snprintf(mBuf, sizeof(mBuf), "INI_CHANGE mask=0x%X (was 0x%X)", mask, prevMask);
-                    WriteLog(LogLevel::Info, mBuf);
-                    LogFloatBlock(LogLevel::Info, "  NEW_INI", values);
+                    LogFloatBlock(LogLevel::Info, "INIT_MEM", current);
+                    LogFloatBlock(LogLevel::Info, "INIT_INI", values);
+
+                    // Use epsilon-gated write for initial write too
+                    BOOL anyWritten = FALSE;
+                    for (int i = 0; i < kAimFieldCount; i++)
+                    {
+                        if ((mask & (1u << i)) != 0)
+                        {
+                            if (EpsilonWriteFloat((float*)&targetAddr[i], target[i], 0.001f))
+                            {
+                                anyWritten = TRUE;
+                            }
+                        }
+                    }
+                    if (anyWritten)
+                    {
+                        WriteLog(LogLevel::Info, "Initial aim values written (epsilon-gated)");
+                    }
+
+                    memcpy(prevValues, values, sizeof(prevValues));
+                    prevMask = mask;
+                    initialized = TRUE;
                 }
-                if (memDiffers)
+                else if (iniChanged || memDiffers)
                 {
-                    WriteLog(LogLevel::Warning, diffBuf);
+                    if (iniChanged)
+                    {
+                        AcquireSRWLockExclusive(&g_AimLock);
+                        for (int i = 0; i < kAimFieldCount; i++)
+                            g_ActiveAimValues[i] = ((mask & (1u << i)) != 0) ? values[i] : kDefaultAimValues[i];
+                        ReleaseSRWLockExclusive(&g_AimLock);
+
+                        char mBuf[160];
+                        snprintf(mBuf, sizeof(mBuf), "INI_CHANGE mask=0x%X (was 0x%X)", mask, prevMask);
+                        WriteLog(LogLevel::Info, mBuf);
+                        LogFloatBlock(LogLevel::Info, "  NEW_INI", values);
+                        InvalidateAimProfileCache(-1); // Invalidate cache on config change
+                    }
+                    if (memDiffers)
+                    {
+                        WriteLog(LogLevel::Warning, diffBuf);
+                    }
+
+                    // Use epsilon-gated writes
+                    BOOL anyWritten2 = FALSE;
+                    for (int i = 0; i < kAimFieldCount; i++)
+                    {
+                        if ((mask & (1u << i)) != 0)
+                        {
+                            if (EpsilonWriteFloat((float*)&targetAddr[i], target[i], 0.001f))
+                            {
+                                anyWritten2 = TRUE;
+                            }
+                        }
+                    }
+                    if (anyWritten2)
+                    {
+                        WriteLog(LogLevel::Info, memDiffers ? "Aim values updated (epsilon-gated, refire_diff)" : "Aim values updated (epsilon-gated, ini_sync)");
+                    }
+
+                    memcpy(prevValues, values, sizeof(prevValues));
+                    prevMask = mask;
                 }
 
-                WriteAndVerifyBlock(targetAddr, target, memDiffers ? "refire_diff" : "ini_sync");
-
-                memcpy(prevValues, values, sizeof(prevValues));
-                prevMask = mask;
+                Sleep(kPollIntervalMs);
             }
 
-            Sleep(kPollIntervalMs);
+            // Cleanup patch optimizations on thread exit (shouldn't happen normally)
+            ShutdownAsyncLogging();
+            return 0;
         }
-
-        return 0;
-    }
 
 } // namespace
 
 void WriteLog(LogLevel level, const char* msg)
 {
-    if (g_LocksInit)
-        EnterCriticalSection(&g_LogLock);
-
-    FILE* f = fopen(g_LogPath, "a");
-    if (f)
-    {
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        fprintf(f, "[%02d:%02d:%02d] [%s] %s\n",
-            t.wHour, t.wMinute, t.wSecond, LogLevelTag(level), msg);
-        fclose(f);
-    }
-
-    if (g_LocksInit)
-        LeaveCriticalSection(&g_LogLock);
+    // Always use async logging (patch optimization)
+    AsyncLog(level, msg);
 }
 
 extern "C" HRESULT WINAPI Proxy_DirectInput8Create(
@@ -987,6 +1186,9 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID)
     }
     else if (fdwReason == DLL_PROCESS_DETACH && g_LocksInit)
     {
+        // Cleanup patch optimizations
+        ShutdownAsyncLogging();
+
         DeleteCriticalSection(&g_LogLock);
         DeleteCriticalSection(&g_LoadLock);
         g_LocksInit = FALSE;
