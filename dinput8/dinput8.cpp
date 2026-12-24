@@ -10,6 +10,7 @@
 
 #include "IniConfig.h"
 #include "ServerPatch.h"
+#include "Logger.h"
 
 #include <windows.h>
 #include <psapi.h>
@@ -23,6 +24,10 @@
 #include <queue>
 #include <thread>
 #include <atomic>
+#include <algorithm>
+#include <random>
+#include <fstream>
+#include <sstream>
 
 #pragma comment(lib, "psapi.lib")
 
@@ -31,9 +36,6 @@
 #pragma comment(linker, "/export:DllGetClassObject=Proxy_DllGetClassObject")
 #pragma comment(linker, "/export:DllRegisterServer=Proxy_DllRegisterServer")
 #pragma comment(linker, "/export:DllUnregisterServer=Proxy_DllUnregisterServer")
-
-// Global log path (accessible from OptimizationPatch.cpp)
-char g_LogPath[MAX_PATH] = {};
 
 namespace {
 
@@ -45,6 +47,7 @@ namespace {
     constexpr ULONGLONG kAimProfileFuncRva = 0x247960ULL; // FUN_180247960
     constexpr ULONGLONG kChatTableRva = 0x2CB410ULL;      // DAT_1802cb410
     constexpr ULONGLONG kChatHandlerRva = 0x1EF6F0ULL;    // FUN_1401EF6F0 - player.onChat handler in bf4_Server_Final.exe
+    constexpr ULONGLONG kFileOpenFuncRva = 0x7BF9B0ULL;   // FUN_1407BF9B0 - VFS file open in bf4_Server_Final.exe
 
 
         constexpr float kDefaultAimValues[kAimFieldCount] = {
@@ -60,7 +63,6 @@ namespace {
 
     HMODULE hOrig = NULL;
     CRITICAL_SECTION g_LoadLock = {};
-    CRITICAL_SECTION g_LogLock = {};
     BOOL g_LocksInit = FALSE;
 
     SRWLOCK g_AimLock = SRWLOCK_INIT;
@@ -84,121 +86,79 @@ namespace {
     BOOL g_ConfigLoaded = FALSE;
 
     // ============================================================================
-    // Patch Optimizations (internal to proxy DLL)
+    // MapList Randomization
     // ============================================================================
 
-    // Aim Profile Cache
-    static float g_CachedAimProfiles[8][8] = {}; // [category][field]
-    static bool g_AimProfileDirty[8] = { true, true, true, true, true, true, true, true };
-    static SRWLOCK g_AimProfileCacheLock = SRWLOCK_INIT;
+        // Randomizes the MapList.txt and writes to RandomMapList.txt
+        // Returns true on success, false on failure
+        bool RandomizeMapList(const char* serverDir)
+        {
+            // Construct paths
+            char mapListPath[MAX_PATH] = {};
+            char randomMapListPath[MAX_PATH] = {};
 
-    // Async Logging
-    static std::queue<std::string> g_LogQueue;
-    static std::mutex g_LogQueueMutex;
-    static std::thread g_LogThread;
-    static std::atomic<bool> g_LogThreadRunning{ false };
-    static FILE* g_LogFile = nullptr;
-    static std::atomic<int> g_LogQueueDropped{ 0 };
+            snprintf(mapListPath, MAX_PATH, "%s\\Server\\Instance\\Admin\\MapList.txt", serverDir);
+            snprintf(randomMapListPath, MAX_PATH, "%s\\Server\\Instance\\Admin\\RandomMapList.txt", serverDir);
 
-    // Aim Profile Cache functions
-    void InvalidateAimProfileCache(int category) {
-        AcquireSRWLockExclusive(&g_AimProfileCacheLock);
-        if (category == -1) {
-            for (int i = 0; i < 8; i++) g_AimProfileDirty[i] = true;
-        } else if (category >= 0 && category < 8) {
-            g_AimProfileDirty[category] = true;
-        }
-        ReleaseSRWLockExclusive(&g_AimProfileCacheLock);
-    }
-
-    float* GetCachedAimProfile(int category, float* outProfile) {
-        AcquireSRWLockShared(&g_AimProfileCacheLock);
-        if (!g_AimProfileDirty[category]) {
-            memcpy(outProfile, g_CachedAimProfiles[category], sizeof(float) * 8);
-            ReleaseSRWLockShared(&g_AimProfileCacheLock);
-            return outProfile;
-        }
-        ReleaseSRWLockShared(&g_AimProfileCacheLock);
-        return nullptr; // Cache miss
-    }
-
-    void UpdateAimProfileCache(int category, const float* profile) {
-        AcquireSRWLockExclusive(&g_AimProfileCacheLock);
-        memcpy(g_CachedAimProfiles[category], profile, sizeof(float) * 8);
-        g_AimProfileDirty[category] = false;
-        ReleaseSRWLockExclusive(&g_AimProfileCacheLock);
-    }
-
-    // Epsilon-Gated Write
-    bool EpsilonWriteFloat(float* address, float newValue, float epsilon) {
-        float current = *address;
-        if (fabsf(current - newValue) <= epsilon) {
-            return false; // Skip write - value hasn't meaningfully changed
-        }
-        *address = newValue;
-        return true;
-    }
-
-    // Async Logging functions
-    static void LogThreadFunc() {
-        g_LogFile = fopen(g_LogPath, "a");
-        if (!g_LogFile) {
-            g_LogFile = stdout;
-        }
-
-        while (g_LogThreadRunning.load()) {
-            std::string msg;
+            // Read MapList.txt
+            std::ifstream inFile(mapListPath);
+            if (!inFile.is_open())
             {
-                std::lock_guard<std::mutex> lock(g_LogQueueMutex);
-                if (!g_LogQueue.empty()) {
-                    msg = std::move(g_LogQueue.front());
-                    g_LogQueue.pop();
+                BotMod::Logger::Warn(BotMod::LogCategory::MapList, "MapList.txt not found at {}", mapListPath);
+                return false;
+            }
+
+            std::vector<std::string> entries;
+            std::string line;
+            while (std::getline(inFile, line))
+            {
+                // Trim whitespace
+                size_t start = 0;
+                while (start < line.size() && (line[start] == ' ' || line[start] == '\t' || line[start] == '\r' || line[start] == '\n'))
+                    start++;
+                size_t end = line.size();
+                while (end > start && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r' || line[end - 1] == '\n'))
+                    end--;
+
+                std::string trimmed = line.substr(start, end - start);
+
+                // Skip empty lines and comments
+                if (!trimmed.empty() && trimmed[0] != ';' && trimmed[0] != '#')
+                {
+                    entries.push_back(trimmed);
                 }
             }
+            inFile.close();
 
-            if (!msg.empty()) {
-                fwrite(msg.c_str(), 1, msg.size(), g_LogFile);
-                fflush(g_LogFile);
-            } else {
-                Sleep(10);
+            if (entries.empty())
+            {
+                BotMod::Logger::Warn(BotMod::LogCategory::MapList, "MapList.txt is empty or contains no valid entries");
+                return false;
             }
+
+            // Randomize entries using Fisher-Yates shuffle
+            std::random_device rd;
+            std::mt19937 gen(rd());
+            std::shuffle(entries.begin(), entries.end(), gen);
+
+            // Write to RandomMapList.txt
+            std::ofstream outFile(randomMapListPath);
+            if (!outFile.is_open())
+            {
+                BotMod::Logger::Error(BotMod::LogCategory::MapList, "Failed to create RandomMapList.txt at {}", randomMapListPath);
+                return false;
+            }
+
+            for (const auto& entry : entries)
+            {
+                outFile << entry << "\n";
+            }
+            outFile.close();
+
+            BotMod::Logger::LogMapListOp("randomized", entries.size(), randomMapListPath);
+
+            return true;
         }
-
-        if (g_LogFile && g_LogFile != stdout) {
-            fclose(g_LogFile);
-            g_LogFile = nullptr;
-        }
-    }
-
-    void InitializeAsyncLogging() {
-        if (g_LogThreadRunning.load()) return;
-        g_LogThreadRunning.store(true);
-        g_LogThread = std::thread(LogThreadFunc);
-    }
-
-    void ShutdownAsyncLogging() {
-        if (!g_LogThreadRunning.load()) return;
-        g_LogThreadRunning.store(false);
-        if (g_LogThread.joinable()) {
-            g_LogThread.join();
-        }
-    }
-
-    void AsyncLog(LogLevel level, const char* msg) {
-        SYSTEMTIME t;
-        GetLocalTime(&t);
-        const char* tag = (level == LogLevel::Info) ? "INFO" : (level == LogLevel::Warning) ? "WARNING" : "ERROR";
-
-        char buf[512];
-        snprintf(buf, sizeof(buf), "[%02d:%02d:%02d] [%s] %s\n", t.wHour, t.wMinute, t.wSecond, tag, msg);
-
-        std::lock_guard<std::mutex> lock(g_LogQueueMutex);
-        if ((int)g_LogQueue.size() < 1000) {
-            g_LogQueue.push(buf);
-        } else {
-            g_LogQueueDropped.fetch_add(1);
-        }
-    }
 
     typedef HRESULT(WINAPI* tDirectInput8Create)(
         HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN
@@ -208,24 +168,11 @@ namespace {
     typedef HRESULT(WINAPI* tDllRegisterServer)(void);
     typedef HRESULT(WINAPI* tDllUnregisterServer)(void);
 
-    const char* LogLevelTag(LogLevel level)
-    {
-        switch (level)
-        {
-        case LogLevel::Info:    return "INFO";
-        case LogLevel::Warning: return "WARNING";
-        case LogLevel::Error:   return "ERROR";
-        default:                return "INFO";
-        }
-    }
-
     void LogExportFallback(const char* exportName, const char* reason, HRESULT fallbackHr)
     {
-        char msg[256];
-        snprintf(msg, sizeof(msg),
-            "Export fallback: %s (%s) -> hr=0x%08X (err=%lu)",
+        BotMod::Logger::Warn(BotMod::LogCategory::General,
+            "Export fallback: {} ({}) -> hr=0x{:08X} (err={})",
             exportName, reason, (unsigned int)fallbackHr, GetLastError());
-        WriteLog(LogLevel::Warning, msg);
     }
 
     void InitPaths(HMODULE hSelf)
@@ -236,26 +183,6 @@ namespace {
         char* lastSlash = strrchr(dir, '\\');
         if (lastSlash)
             *(lastSlash + 1) = '\0';
-
-        char logsRoot[MAX_PATH] = {};
-        char logsSubdir[MAX_PATH] = {};
-        snprintf(logsRoot, MAX_PATH, "%slogs", dir);
-        snprintf(logsSubdir, MAX_PATH, "%slogs\\BotsSettingsEnhanced", dir);
-        CreateDirectoryA(logsRoot, NULL);
-        CreateDirectoryA(logsSubdir, NULL);
-
-        SYSTEMTIME t = {};
-        GetLocalTime(&t);
-        snprintf(g_LogPath, MAX_PATH,
-            "%s\\BotSettingsEnhanced_%04d-%02d-%02d_%02d-%02d-%02d.log",
-            logsSubdir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond);
-        if (GetFileAttributesA(g_LogPath) != INVALID_FILE_ATTRIBUTES)
-        {
-            snprintf(g_LogPath, MAX_PATH,
-                "%s\\BotSettingsEnhanced_%04d-%02d-%02d_%02d-%02d-%02d_%lu.log",
-                logsSubdir, t.wYear, t.wMonth, t.wDay, t.wHour, t.wMinute, t.wSecond,
-                (unsigned long)GetCurrentProcessId());
-        }
 
         snprintf(g_IniPath, MAX_PATH, "%sBotSettingsEnhanced.ini", dir);
         snprintf(g_OrigDllPath, MAX_PATH, "%sdinput8_orig.dll", dir);
@@ -280,9 +207,7 @@ namespace {
             if (g_LocksInit)
                 LeaveCriticalSection(&g_LoadLock);
 
-            char msg[256];
-            snprintf(msg, sizeof(msg), "Failed to load %s (err=%lu).", g_OrigDllPath, err);
-            WriteLog(LogLevel::Error, msg);
+            BotMod::Logger::Error(BotMod::LogCategory::General, "Failed to load {} (err={}).", g_OrigDllPath, err);
             return FALSE;
         }
 
@@ -294,16 +219,14 @@ namespace {
         MODULEINFO mi = {};
         if (GetModuleInformation(GetCurrentProcess(), hOrig, &mi, sizeof(mi)))
         {
-            char msg[320];
-            snprintf(msg, sizeof(msg),
-                "Loaded dinput8_orig.dll. Base=%p Size=0x%X Target(Base+RVA)=%p (RVA=0x%llX)",
-                mi.lpBaseOfDll, mi.SizeOfImage,
-                (BYTE*)mi.lpBaseOfDll + kTargetRva, (unsigned long long)kTargetRva);
-            WriteLog(LogLevel::Info, msg);
+            BotMod::Logger::Info(BotMod::LogCategory::General,
+                "Loaded dinput8_orig.dll. Base={:p} Size=0x{:X} Target(Base+RVA)={:p} (RVA=0x{:llX})",
+                static_cast<void*>(mi.lpBaseOfDll), mi.SizeOfImage,
+                static_cast<void*>((BYTE*)mi.lpBaseOfDll + kTargetRva), (unsigned long long)kTargetRva);
         }
         else
         {
-            WriteLog(LogLevel::Warning, "Loaded dinput8_orig.dll (GetModuleInformation failed).");
+            BotMod::Logger::Warn(BotMod::LogCategory::General, "Loaded dinput8_orig.dll (GetModuleInformation failed).");
         }
 
         return TRUE;
@@ -314,7 +237,7 @@ namespace {
         size_t tableBytes = (size_t)kChatTopicCount * kChatSlotsPerTopic * sizeof(const wchar_t*);
         if (kChatTableRva + tableBytes > sizeOfImage)
         {
-            WriteLog(LogLevel::Warning, "Chat table RVA out of bounds; custom chat disabled.");
+            BotMod::Logger::Warn(BotMod::LogCategory::BotChat, "Chat table RVA out of bounds; custom chat disabled.");
             return FALSE;
         }
 
@@ -323,7 +246,7 @@ namespace {
         if ((const BYTE*)firstPtr < moduleBase || (const BYTE*)firstPtr >= moduleBase + sizeOfImage ||
             wcscmp(firstPtr, L"got the flag") != 0)
         {
-            WriteLog(LogLevel::Warning, "Chat table signature mismatch at 0x2CB410; custom chat disabled.");
+            BotMod::Logger::Warn(BotMod::LogCategory::BotChat, "Chat table signature mismatch at 0x2CB410; custom chat disabled.");
             return FALSE;
         }
 
@@ -339,10 +262,9 @@ namespace {
 
         g_ChatTablePtr = table;
         g_ChatTableValid = TRUE;
-        char msg[160];
-        snprintf(msg, sizeof(msg), "Verified BotChat pointer table at %p (%d topics x %d slots).",
+        BotMod::Logger::Info(BotMod::LogCategory::BotChat,
+            "Verified BotChat pointer table at {:p} ({} topics x {} slots).",
             (void*)table, kChatTopicCount, kChatSlotsPerTopic);
-        WriteLog(LogLevel::Info, msg);
         return TRUE;
     }
 
@@ -408,10 +330,9 @@ namespace {
         DWORD oldProtect = 0;
         if (!VirtualProtect((LPVOID)g_ChatTablePtr, tableBytes, PAGE_READWRITE, &oldProtect))
         {
-            char msg[160];
-            snprintf(msg, sizeof(msg), "VirtualProtect failed on chat table %p (err=%lu).",
+            BotMod::Logger::Error(BotMod::LogCategory::BotChat,
+                "VirtualProtect failed on chat table {:p} (err={}).",
                 (void*)g_ChatTablePtr, GetLastError());
-            WriteLog(LogLevel::Error, msg);
             return;
         }
 
@@ -427,23 +348,19 @@ namespace {
             size_t totalLines = 0;
             for (int t = 0; t < kChatTopicCount; t++)
                 totalLines += cfg.chatLines[t].size();
-            char msg[192];
-            snprintf(msg, sizeof(msg),
-                "Applied BotChat pointer table (custom=%d, rotate_ms=%lu, total_lines=%zu).",
+            BotMod::Logger::Info(BotMod::LogCategory::BotChat,
+                "Applied BotChat pointer table (custom={}, rotate_ms={}, total_lines={}).",
                 cfg.enableCustomChat ? 1 : 0, (unsigned long)cfg.chatRotateIntervalMs, totalLines);
-            WriteLog(LogLevel::Info, msg);
         }
     }
 
-    void LogFloatBlock(LogLevel level, const char* prefix, const float vals[kAimFieldCount])
+    void LogFloatBlock(BotMod::LogLevel level, const char* prefix, const float vals[kAimFieldCount])
     {
-        char buf[512];
-        snprintf(buf, sizeof(buf),
-            "%s [%.4f, %.4f, %.4f, %.4f, %.4f, %.4f, %.4f, %.4f]",
+        BotMod::Logger::Log(BotMod::LogCategory::AimProfile, level,
+            "{} [{:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}]",
             prefix,
             vals[0], vals[1], vals[2], vals[3],
             vals[4], vals[5], vals[6], vals[7]);
-        WriteLog(level, buf);
     }
 
     BOOL WriteAndVerifyBlock(BYTE* address, const float target[kAimFieldCount], const char* reason)
@@ -451,18 +368,16 @@ namespace {
         MEMORY_BASIC_INFORMATION mbi = {};
         if (VirtualQuery(address, &mbi, sizeof(mbi)) == 0)
         {
-            char msg[256];
-            snprintf(msg, sizeof(msg), "VirtualQuery failed at %p (err=%lu).", address, GetLastError());
-            WriteLog(LogLevel::Error, msg);
+            BotMod::Logger::Error(BotMod::LogCategory::Memory,
+                "VirtualQuery failed at {:p} (err={}).", static_cast<void*>(address), GetLastError());
             return FALSE;
         }
 
         DWORD oldProtect = 0;
         if (!VirtualProtect(address, sizeof(float) * kAimFieldCount, PAGE_READWRITE, &oldProtect))
         {
-            char msg[256];
-            snprintf(msg, sizeof(msg), "VirtualProtect(RW) failed at %p (err=%lu).", address, GetLastError());
-            WriteLog(LogLevel::Error, msg);
+            BotMod::Logger::Error(BotMod::LogCategory::Memory,
+                "VirtualProtect(RW) failed at {:p} (err={}).", static_cast<void*>(address), GetLastError());
             return FALSE;
         }
 
@@ -476,59 +391,24 @@ namespace {
 
         BOOL exactMatch = (memcmp(verify, target, sizeof(verify)) == 0);
 
-        char msg[320];
-        snprintf(msg, sizeof(msg),
-            "WRITE (%s) at %p | RegionBase=%p Protect=0x%lX->0x%lX State=0x%lX Type=0x%lX | Verify=%s",
-            reason, address, mbi.BaseAddress,
-            oldProtect, mbi.Protect, mbi.State, mbi.Type,
-            exactMatch ? "OK" : "MISMATCH");
-        WriteLog(exactMatch ? LogLevel::Info : LogLevel::Error, msg);
+        BotMod::Logger::Log(BotMod::LogCategory::Memory,
+                    exactMatch ? BotMod::LogLevel::Info : BotMod::LogLevel::Error,
+                    "WRITE ({}) at {:p} | RegionBase={:p} Protect=0x{:lX}->0x{:lX} State=0x{:lX} Type=0x{:lX} | Verify={}",
+                    reason, static_cast<void*>(address), static_cast<void*>(mbi.BaseAddress),
+                    oldProtect, mbi.Protect, mbi.State, mbi.Type,
+                    exactMatch ? "OK" : "MISMATCH");
 
-        if (!exactMatch)
-        {
-            LogFloatBlock(LogLevel::Error, "  TARGET", target);
-            LogFloatBlock(LogLevel::Error, "  VERIFY", verify);
-        }
+                if (!exactMatch)
+                {
+                    LogFloatBlock(BotMod::LogLevel::Error, "  TARGET", target);
+                    LogFloatBlock(BotMod::LogLevel::Error, "  VERIFY", verify);
+                }
 
         return exactMatch;
     }
 
     uint32_t* __fastcall Hook_GetAimProfile(uint32_t* outProfile, int category)
     {
-        // Try aim profile cache first (patch optimization - always enabled)
-        if (category >= 0 && category < 8)
-        {
-            float cachedProfile[8];
-            if (GetCachedAimProfile(category, cachedProfile))
-            {
-                memcpy(outProfile, cachedProfile, sizeof(float) * 8);
-                // Preserve original per-category sway/spread fields at indices 8..10
-                outProfile[8] = 0x3c75c28f;  // 0.015f
-                outProfile[9] = 0x3a51b717;  // 0.0008f
-                outProfile[10] = 0x3d0f5c29; // 0.035f
-
-                if (category == 2)
-                {
-                    outProfile[9] = 0x3a9d4952;  // 0.0012f
-                }
-                else if (category == 3)
-                {
-                    outProfile[10] = 0x3d3851ec; // 0.045f
-                }
-                else if (category == 4)
-                {
-                    outProfile[10] = 0x3d75c28f; // 0.06f
-                    outProfile[9] = 0x3a83126f;  // 0.001f
-                }
-                else if (category == 0)
-                {
-                    outProfile[9] = 0;           // 0.0f
-                    outProfile[10] = 0x3d75c28f; // 0.06f
-                }
-                return outProfile;
-            }
-        }
-
         float localAim[kAimFieldCount];
         AcquireSRWLockShared(&g_AimLock);
         memcpy(localAim, g_ActiveAimValues, sizeof(localAim));
@@ -560,12 +440,6 @@ namespace {
             outProfile[10] = 0x3d75c28f; // 0.06f
         }
 
-        // Update cache for next time (patch optimization - always enabled)
-        if (category >= 0 && category < 8)
-        {
-            UpdateAimProfileCache(category, localAim);
-        }
-
         return outProfile;
     }
 
@@ -576,11 +450,9 @@ namespace {
 
         if (kAimProfileFuncRva + 48 > sizeOfImage)
         {
-            char msg[256];
-            snprintf(msg, sizeof(msg),
-                "AimProfileFunc RVA 0x%llX out of bounds for SizeOfImage 0x%X.",
+            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
+                "AimProfileFunc RVA 0x{:llX} out of bounds for SizeOfImage 0x{:X}.",
                 (unsigned long long)kAimProfileFuncRva, sizeOfImage);
-            WriteLog(LogLevel::Error, msg);
             return FALSE;
         }
 
@@ -607,11 +479,9 @@ namespace {
 
         if (!foundSig)
         {
-            char msg[256];
-            snprintf(msg, sizeof(msg),
-                "Skipping FUN_180247960 hook at %p (0x435c0000 sig not found). Bytes: %s",
-                fnAddr, hexBuf);
-            WriteLog(LogLevel::Warning, msg);
+            BotMod::Logger::Warn(BotMod::LogCategory::Hooks,
+                "Skipping FUN_180247960 hook at {:p} (0x435c0000 sig not found). Bytes: {}",
+                static_cast<void*>(fnAddr), hexBuf);
             return FALSE;
         }
 
@@ -623,10 +493,9 @@ namespace {
         DWORD oldProtect = 0;
         if (!VirtualProtect(fnAddr, sizeof(patch), PAGE_EXECUTE_READWRITE, &oldProtect))
         {
-            char msg[256];
-            snprintf(msg, sizeof(msg),
-                "VirtualProtect(RWX) failed at %p for FUN_180247960 (err=%lu).", fnAddr, GetLastError());
-            WriteLog(LogLevel::Error, msg);
+            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
+                "VirtualProtect(RWX) failed at {:p} for FUN_180247960 (err={}).",
+                static_cast<void*>(fnAddr), GetLastError());
             return FALSE;
         }
 
@@ -637,11 +506,9 @@ namespace {
         VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
 
         g_AimHookInstalled = TRUE;
-        char msg[256];
-        snprintf(msg, sizeof(msg),
-            "Hooked FUN_180247960 at %p -> %p (prologue: %s)",
-            fnAddr, (void*)hookAddr, hexBuf);
-        WriteLog(LogLevel::Info, msg);
+        BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+            "Hooked FUN_180247960 at {:p} -> {:p} (prologue: {})",
+            static_cast<void*>(fnAddr), (void*)hookAddr, hexBuf);
         return TRUE;
     }
 
@@ -666,9 +533,7 @@ namespace {
                 wcstombs_s(&converted, chatText, sizeof(chatText), wideChatText, _TRUNCATE);
 
                 // Log all chat commands for debugging
-                char logMsg[256];
-                snprintf(logMsg, sizeof(logMsg), "Chat command received: %s", chatText);
-                WriteLog(LogLevel::Info, logMsg);
+                BotMod::Logger::Info(BotMod::LogCategory::ChatCommands, "Chat command received: {}", chatText);
 
                 // Parse command
                 float value = 0.0f;
@@ -714,29 +579,29 @@ namespace {
                     g_ActiveAimValues[fieldIndex] = value;
                     ReleaseSRWLockExclusive(&g_AimLock);
 
-                    // Invalidate aim profile cache for all categories since aim values changed
-                    InvalidateAimProfileCache(-1);
-
                     // Update global config and write to INI
                     if (g_ConfigLoaded)
                     {
                         g_CurrentConfig.aim[fieldIndex] = value;
-                        UpdateAimValue(g_IniPath, g_CurrentConfig, fieldIndex, value, WriteLog);
-                        snprintf(logMsg, sizeof(logMsg), "Chat command: !%s %.4f (saved to INI)", 
+                        UpdateAimValue(g_IniPath, g_CurrentConfig, fieldIndex, value, [](::LogLevel level, const char* msg) {
+                            BotMod::Logger::Log(BotMod::LogCategory::Config, static_cast<BotMod::LogLevel>(level), "{}", msg);
+                        });
+                        BotMod::Logger::Info(BotMod::LogCategory::ChatCommands,
+                            "Chat command: !{} {:.4f} (saved to INI)",
                             kFieldNames[fieldIndex], value);
                     }
                     else
                     {
-                        snprintf(logMsg, sizeof(logMsg), "Chat command: !%s %.4f (config not loaded yet)", 
+                        BotMod::Logger::Info(BotMod::LogCategory::ChatCommands,
+                            "Chat command: !{} {:.4f} (config not loaded yet)",
                             kFieldNames[fieldIndex], value);
                     }
-                    WriteLog(LogLevel::Info, logMsg);
                     handled = true;
                 }
                 if (!handled)
                 {
-                    snprintf(logMsg, sizeof(logMsg), "Chat command not recognized: %s", chatText);
-                    WriteLog(LogLevel::Info, logMsg);
+                    BotMod::Logger::Info(BotMod::LogCategory::ChatCommands,
+                        "Chat command not recognized: {}", chatText);
                 }
             }
         }
@@ -753,7 +618,7 @@ namespace {
         if (g_ChatHookInstalled)
             return TRUE;
 
-        WriteLog(LogLevel::Info, "InstallChatHook: Attempting to install chat command hook...");
+        BotMod::Logger::Info(BotMod::LogCategory::Hooks, "InstallChatHook: Attempting to install chat command hook...");
 
         char exePath[MAX_PATH] = {};
         GetModuleFileNameA(NULL, exePath, MAX_PATH);
@@ -761,10 +626,8 @@ namespace {
         exeName = exeName ? (exeName + 1) : exePath;
         if (_stricmp(exeName, "bf4_Server_Final.exe") != 0)
         {
-            char msg[256];
-            snprintf(msg, sizeof(msg),
-                "Host process is '%s' (not bf4_Server_Final.exe); skipping chat hook.", exeName);
-            WriteLog(LogLevel::Info, msg);
+            BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+                "Host process is '{}' (not bf4_Server_Final.exe); skipping chat hook.", exeName);
             return FALSE;
         }
 
@@ -772,18 +635,17 @@ namespace {
         MODULEINFO mi = {};
         if (!hExe || !GetModuleInformation(GetCurrentProcess(), hExe, &mi, sizeof(mi)))
         {
-            WriteLog(LogLevel::Warning, "Could not query host exe module info; skipping chat hook.");
+            BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "Could not query host exe module info; skipping chat hook.");
             return FALSE;
         }
 
-        char msg[256];
-        snprintf(msg, sizeof(msg), "InstallChatHook: Host exe base=%p, size=0x%X, ChatHandler RVA=0x%llX",
-            mi.lpBaseOfDll, mi.SizeOfImage, (unsigned long long)kChatHandlerRva);
-        WriteLog(LogLevel::Info, msg);
+        BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+        "InstallChatHook: Host exe base={:p}, size=0x{:X}, ChatHandler RVA=0x{:llX}",
+        mi.lpBaseOfDll, mi.SizeOfImage, (unsigned long long)kChatHandlerRva);
 
         if (kChatHandlerRva + 32 > mi.SizeOfImage)
         {
-            WriteLog(LogLevel::Warning, "ChatHandler RVA out of bounds; skipping chat hook.");
+            BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "ChatHandler RVA out of bounds; skipping chat hook.");
             return FALSE;
         }
 
@@ -796,14 +658,13 @@ namespace {
         for (int i = 0; i < 16; i++)
             hexPos += snprintf(hexBuf + hexPos, sizeof(hexBuf) - hexPos, "%02X ", probe[i]);
 
-        snprintf(msg, sizeof(msg), "InstallChatHook: ChatHandler at %p, prologue: %s", fnAddr, hexBuf);
-        WriteLog(LogLevel::Info, msg);
+        BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+            "InstallChatHook: ChatHandler at {:p}, prologue: {}", static_cast<void*>(fnAddr), hexBuf);
 
         if (probe[0] == 0x00 || probe[0] == 0xCC)
         {
-            snprintf(msg, sizeof(msg),
-                "Skipping ChatHandler hook at %p (unexpected bytes: %s).", fnAddr, hexBuf);
-            WriteLog(LogLevel::Warning, msg);
+            BotMod::Logger::Warn(BotMod::LogCategory::Hooks,
+                "Skipping ChatHandler hook at {:p} (unexpected bytes: {}).", static_cast<void*>(fnAddr), hexBuf);
             return FALSE;
         }
 
@@ -816,10 +677,9 @@ namespace {
         DWORD ignored = 0;
         if (!VirtualProtect(fnAddr, sizeof(patch), PAGE_EXECUTE_READWRITE, &oldProtect))
         {
-            snprintf(msg, sizeof(msg),
-                "VirtualProtect(RWX) failed at %p for ChatHandler hook (err=%lu).",
-                fnAddr, GetLastError());
-            WriteLog(LogLevel::Error, msg);
+            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
+                "VirtualProtect(RWX) failed at {:p} for ChatHandler hook (err={}).",
+                static_cast<void*>(fnAddr), GetLastError());
             return FALSE;
         }
 
@@ -832,9 +692,8 @@ namespace {
         BYTE* trampoline = (BYTE*)VirtualAlloc(NULL, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
         if (!trampoline)
         {
-            snprintf(msg, sizeof(msg),
-                "VirtualAlloc failed for ChatHandler trampoline (err=%lu).", GetLastError());
-            WriteLog(LogLevel::Error, msg);
+            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
+                "VirtualAlloc failed for ChatHandler trampoline (err={}).", GetLastError());
             VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
             return FALSE;
         }
@@ -857,19 +716,195 @@ namespace {
         VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
 
         g_ChatHookInstalled = TRUE;
-        snprintf(msg, sizeof(msg),
-            "Hooked ChatHandler at %p -> %p (prologue: %s, trampoline: %p)",
-            fnAddr, (void*)hookAddr, hexBuf, trampoline);
-        WriteLog(LogLevel::Info, msg);
+        BotMod::Logger::LogHookInstall("ChatHandler", fnAddr, (void*)hookAddr, true, hexBuf);
+        return TRUE;
+    }
+
+    // ============================================================================
+    // MapList Randomization Hook - Redirects MapList.txt to RandomMapList.txt
+    // ============================================================================
+
+    // Original function pointer for FUN_1407BF9B0 (VFS file open)
+    typedef void(__fastcall* tFileOpenFunc)(int64_t param_1, int64_t* param_2);
+    tFileOpenFunc g_OriginalFileOpenFunc = nullptr;
+    BOOL g_FileOpenHookInstalled = FALSE;
+
+    void __fastcall Hook_FileOpenFunc(int64_t param_1, int64_t* param_2)
+    {
+        // param_2 (in RDX) is the file path string
+        // Check if the path contains "MapList.txt" (case-insensitive)
+        if (param_2)
+        {
+            const char* path = (const char*)param_2;
+            // Case-insensitive search for MapList.txt
+            const char* target = "MapList.txt";
+            bool found = false;
+            const char* matchPos = nullptr;
+
+            // Simple case-insensitive search
+            for (const char* p = path; *p; p++)
+            {
+                if (_strnicmp(p, target, strlen(target)) == 0)
+                {
+                    found = true;
+                    matchPos = p;
+                    break;
+                }
+            }
+
+            if (found)
+            {
+                // Replace MapList.txt with RandomMapList.txt in the path
+                BotMod::Logger::Info(BotMod::LogCategory::MapList, "Intercepted MapList.txt open, redirecting to RandomMapList.txt: {}", path);
+
+                // The path is likely in format: \server\instance\Admin\MapList.txt
+                // We'll create a modified path on the stack and pass it instead
+                static char redirectedPath[MAX_PATH] = {};
+                strncpy_s(redirectedPath, path, MAX_PATH - 1);
+                char* mapListPos = redirectedPath + (matchPos - path);
+                if (mapListPos)
+                {
+                    // Replace "MapList.txt" with "RandomMapList.txt"
+                    strcpy_s(mapListPos, MAX_PATH - (mapListPos - redirectedPath), "RandomMapList.txt");
+                    // Call original with redirected path
+                    if (g_OriginalFileOpenFunc)
+                    {
+                        g_OriginalFileOpenFunc(param_1, (int64_t*)redirectedPath);
+                        return;
+                    }
+                }
+            }
+        }
+
+        // Call original for all other files
+        if (g_OriginalFileOpenFunc)
+        {
+            g_OriginalFileOpenFunc(param_1, param_2);
+        }
+    }
+
+    BOOL InstallFileOpenHook()
+    {
+        if (g_FileOpenHookInstalled)
+            return TRUE;
+
+        BotMod::Logger::Info(BotMod::LogCategory::Hooks, "InstallFileOpenHook: Attempting to install file open hook...");
+
+        char exePath[MAX_PATH] = {};
+        GetModuleFileNameA(NULL, exePath, MAX_PATH);
+        const char* exeName = strrchr(exePath, '\\');
+        exeName = exeName ? (exeName + 1) : exePath;
+        if (_stricmp(exeName, "bf4_Server_Final.exe") != 0)
+        {
+            BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+                "Host process is '{}' (not bf4_Server_Final.exe); skipping file open hook.", exeName);
+            return FALSE;
+        }
+
+        HMODULE hExe = GetModuleHandleA(NULL);
+        MODULEINFO mi = {};
+        if (!hExe || !GetModuleInformation(GetCurrentProcess(), hExe, &mi, sizeof(mi)))
+        {
+            BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "Could not query host exe module info; skipping file open hook.");
+            return FALSE;
+        }
+
+        BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+        "InstallFileOpenHook: Host exe base={:p}, size=0x{:X}, FileOpenFunc RVA=0x{:llX}",
+        mi.lpBaseOfDll, mi.SizeOfImage, (unsigned long long)kFileOpenFuncRva);
+
+        if (kFileOpenFuncRva + 32 > mi.SizeOfImage)
+        {
+            BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "FileOpenFunc RVA out of bounds; skipping file open hook.");
+            return FALSE;
+        }
+
+        BYTE* fnAddr = (BYTE*)mi.lpBaseOfDll + kFileOpenFuncRva;
+        BYTE probe[32] = {};
+        memcpy(probe, fnAddr, sizeof(probe));
+
+        char hexBuf[64] = {};
+        int hexPos = 0;
+        for (int i = 0; i < 16; i++)
+            hexPos += snprintf(hexBuf + hexPos, sizeof(hexBuf) - hexPos, "%02X ", probe[i]);
+
+        BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+            "InstallFileOpenHook: FileOpenFunc at {:p}, prologue: {}", static_cast<void*>(fnAddr), hexBuf);
+
+        if (probe[0] == 0x00 || probe[0] == 0xCC)
+        {
+            BotMod::Logger::Warn(BotMod::LogCategory::Hooks,
+                "Skipping FileOpenFunc hook at {:p} (unexpected bytes: {}).", static_cast<void*>(fnAddr), hexBuf);
+            return FALSE;
+        }
+
+        // 12-byte x64 absolute jump: mov rax, Hook_FileOpenFunc; jmp rax
+        BYTE patch[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
+        uintptr_t hookAddr = (uintptr_t)&Hook_FileOpenFunc;
+        memcpy(patch + 2, &hookAddr, sizeof(hookAddr));
+
+        DWORD oldProtect = 0;
+        DWORD ignored = 0;
+        if (!VirtualProtect(fnAddr, sizeof(patch), PAGE_EXECUTE_READWRITE, &oldProtect))
+        {
+            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
+                "VirtualProtect(RWX) failed at {:p} for FileOpenFunc hook (err={}).",
+                static_cast<void*>(fnAddr), GetLastError());
+            return FALSE;
+        }
+
+        // Save original bytes (first 12 bytes)
+        BYTE originalBytes[12];
+        memcpy(originalBytes, fnAddr, sizeof(originalBytes));
+
+        // Create trampoline: allocate executable memory
+        // Trampoline = original bytes + jump to original function + 12
+        BYTE* trampoline = (BYTE*)VirtualAlloc(NULL, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
+        if (!trampoline)
+        {
+            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
+                "VirtualAlloc failed for FileOpenFunc trampoline (err={}).", GetLastError());
+            VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
+            return FALSE;
+        }
+
+        // Copy original bytes to trampoline
+        memcpy(trampoline, originalBytes, 12);
+
+        // Add jump to original function + 12 (skip overwritten bytes)
+        BYTE jmpBack[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
+        uintptr_t jmpBackAddr = (uintptr_t)(fnAddr + 12);
+        memcpy(jmpBack + 2, &jmpBackAddr, sizeof(jmpBackAddr));
+        memcpy(trampoline + 12, jmpBack, sizeof(jmpBack));
+
+        g_OriginalFileOpenFunc = (tFileOpenFunc)trampoline;
+
+        // Apply hook
+        memcpy(fnAddr, patch, sizeof(patch));
+        FlushInstructionCache(GetCurrentProcess(), fnAddr, sizeof(patch));
+
+        VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
+
+        g_FileOpenHookInstalled = TRUE;
+        BotMod::Logger::LogHookInstall("FileOpenFunc", fnAddr, (void*)hookAddr, true, hexBuf);
         return TRUE;
     }
 
 
     DWORD WINAPI PatchThread(LPVOID)
         {
-            char initMsg[MAX_PATH + 64];
-            snprintf(initMsg, sizeof(initMsg), "Proxy DLL thread started. INI=%s", g_IniPath);
-            WriteLog(LogLevel::Info, initMsg);
+            // Initialize logging (synchronous file-based, no spdlog to avoid crashes)
+            char logDir[MAX_PATH] = {};
+            GetModuleFileNameA(NULL, logDir, MAX_PATH);
+            char* logDirSlash = strrchr(logDir, '\\');
+            if (logDirSlash)
+                *(logDirSlash + 1) = '\0';
+            char logsSubdir[MAX_PATH] = {};
+            snprintf(logsSubdir, MAX_PATH, "%slogs\\BotSettingsEnhanced", logDir);
+            CreateDirectoryA(logsSubdir, NULL);
+            BotMod::Logger::Initialize(logsSubdir);
+
+            BotMod::Logger::Info(BotMod::LogCategory::General, "Proxy DLL thread started. INI={}", g_IniPath);
 
             if (!LoadOriginalDLL())
                 return 1;
@@ -877,18 +912,16 @@ namespace {
             MODULEINFO mi = {};
             if (!GetModuleInformation(GetCurrentProcess(), hOrig, &mi, sizeof(mi)))
             {
-                WriteLog(LogLevel::Error, "Could not query dinput8_orig.dll module info; aborting patch loop.");
+                BotMod::Logger::Error(BotMod::LogCategory::General, "Could not query dinput8_orig.dll module info; aborting patch loop.");
                 return 1;
             }
 
             BYTE* targetAddr = (BYTE*)mi.lpBaseOfDll + kTargetRva;
             if (kTargetRva + sizeof(float) * kAimFieldCount > mi.SizeOfImage)
             {
-                char msg[256];
-                snprintf(msg, sizeof(msg),
-                    "Target RVA 0x%llX out of bounds for SizeOfImage 0x%X.",
+                BotMod::Logger::Error(BotMod::LogCategory::General,
+                    "Target RVA 0x{:llX} out of bounds for SizeOfImage 0x{:X}.",
                     (unsigned long long)kTargetRva, mi.SizeOfImage);
-                WriteLog(LogLevel::Error, msg);
                 return 1;
             }
 
@@ -897,17 +930,32 @@ namespace {
             InitChatTable((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
             InstallBotNameHook();
             InstallChatHook();
+            // InstallFileOpenHook(); // Disabled - causes crash on server launch (not in v0.2)
 
             IniConfig cfg;
             ULONGLONG lastIniWriteTime = 0;
-            SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
+            SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, [](::LogLevel level, const char* msg) {
+                BotMod::Logger::Log(BotMod::LogCategory::Config, static_cast<BotMod::LogLevel>(level), "{}", msg);
+            });
             g_CurrentConfig = cfg; // Store initial config globally
             g_ConfigLoaded = TRUE;
             ApplyChatTableFromConfig(cfg, true);
             SyncNameConfig(cfg);
 
-            // Initialize patch optimizations (async logging)
-            InitializeAsyncLogging();
+            // Randomize MapList on server start - Disabled (not in v0.2, causes crash)
+            // char serverDir[MAX_PATH] = {};
+            // strncpy_s(serverDir, g_IniPath, MAX_PATH);
+            // char* lastSlash = strrchr(serverDir, '\\');
+            // if (lastSlash)
+            // {
+            //     *lastSlash = '\0'; // Remove the INI filename
+            //     lastSlash = strrchr(serverDir, '\\');
+            //     if (lastSlash)
+            //     {
+            //         *lastSlash = '\0'; // Go up one more level to get server root
+            //     }
+            // }
+            // RandomizeMapList(serverDir);
 
             DWORD lastChatRotateTick = GetTickCount();
 
@@ -923,27 +971,26 @@ namespace {
                     ULONGLONG curWriteTime = ((ULONGLONG)fad.ftLastWriteTime.dwHighDateTime << 32) | fad.ftLastWriteTime.dwLowDateTime;
                     if (curWriteTime != lastIniWriteTime)
                     {
-                        WriteLog(LogLevel::Info, "Detected BotSettingsEnhanced.ini modification; reloading.");
-                        SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
+                        BotMod::Logger::Info(BotMod::LogCategory::Config, "Detected BotSettingsEnhanced.ini modification; reloading.");
+                        SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, [](::LogLevel level, const char* msg) {
+                            BotMod::Logger::Log(BotMod::LogCategory::Config, static_cast<BotMod::LogLevel>(level), "{}", msg);
+                        });
                         g_CurrentConfig = cfg; // Update global config
                         ApplyChatTableFromConfig(cfg, true);
                         SyncNameConfig(cfg);
-
-                        // Invalidate aim profile cache on config change
-                        InvalidateAimProfileCache(-1); // Invalidate all categories
 
                         lastChatRotateTick = GetTickCount();
                     }
                 }
                 else
                 {
-                    WriteLog(LogLevel::Warning, "BotSettingsEnhanced.ini missing; recreating defaults.");
-                    SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, WriteLog);
+                    BotMod::Logger::Warn(BotMod::LogCategory::Config, "BotSettingsEnhanced.ini missing; recreating defaults.");
+                    SyncAndLoadIni(g_IniPath, g_OriginalChatDefaults, cfg, lastIniWriteTime, [](::LogLevel level, const char* msg) {
+                        BotMod::Logger::Log(BotMod::LogCategory::Config, static_cast<BotMod::LogLevel>(level), "{}", msg);
+                    });
                     g_CurrentConfig = cfg; // Update global config
                     ApplyChatTableFromConfig(cfg, true);
                     SyncNameConfig(cfg);
-
-                    InvalidateAimProfileCache(-1);
 
                     lastChatRotateTick = GetTickCount();
                 }
@@ -958,62 +1005,79 @@ namespace {
                 cfg = g_CurrentConfig;
 
                 const float* values = cfg.aim;
-                unsigned int mask = 0xFF; // All 8 fields enabled
+                unsigned int mask = cfg.patchMask & kDefaultMask;
+
+                float current[kAimFieldCount] = {};
+                memcpy(current, targetAddr, sizeof(current));
+
+                float target[kAimFieldCount] = {};
+                memcpy(target, current, sizeof(target));
 
                 BOOL iniChanged = !initialized || (mask != prevMask) ||
                     (memcmp(values, prevValues, sizeof(values)) != 0);
+
+                BOOL memDiffers = FALSE;
+                char diffBuf[512] = {};
+                int pos = snprintf(diffBuf, sizeof(diffBuf), "DIFF at {:p}: ", static_cast<void*>(targetAddr));
+
+                for (int i = 0; i < kAimFieldCount; i++)
+                {
+                    if ((mask & (1u << i)) == 0)
+                        continue;
+
+                    target[i] = values[i];
+                    if (memcmp(&current[i], &target[i], sizeof(float)) != 0)
+                    {
+                        memDiffers = TRUE;
+                        if (pos < (int)sizeof(diffBuf) - 48)
+                        {
+                            pos += snprintf(diffBuf + pos, sizeof(diffBuf) - pos,
+                                "[%d:%s %.4f->%.4f] ", i, kFieldNames[i], current[i], target[i]);
+                        }
+                    }
+                }
 
                 if (!initialized)
                 {
                     AcquireSRWLockExclusive(&g_AimLock);
                     for (int i = 0; i < kAimFieldCount; i++)
-                        g_ActiveAimValues[i] = values[i];
+                        g_ActiveAimValues[i] = ((mask & (1u << i)) != 0) ? values[i] : kDefaultAimValues[i];
                     ReleaseSRWLockExclusive(&g_AimLock);
 
-                    // Initial write to memory (epsilon-gated)
-                    BOOL anyWritten = FALSE;
-                    for (int i = 0; i < kAimFieldCount; i++)
-                    {
-                        if (EpsilonWriteFloat((float*)&targetAddr[i], values[i], 0.001f))
-                        {
-                            anyWritten = TRUE;
-                        }
-                    }
-                    if (anyWritten)
-                    {
-                        WriteLog(LogLevel::Info, "Initial aim values written (epsilon-gated)");
-                    }
+                    BotMod::Logger::Log(BotMod::LogCategory::AimProfile, BotMod::LogLevel::Info, "INIT_MEM [{:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}]",
+                        current[0], current[1], current[2], current[3], current[4], current[5], current[6], current[7]);
+                    BotMod::Logger::Log(BotMod::LogCategory::AimProfile, BotMod::LogLevel::Info, "INIT_INI [{:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}]",
+                        values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
+
+                    // Use WriteAndVerifyBlock for initial write
+                    WriteAndVerifyBlock(targetAddr, target, "initial");
 
                     memcpy(prevValues, values, sizeof(prevValues));
                     prevMask = mask;
                     initialized = TRUE;
                 }
-                else if (iniChanged)
+                else if (iniChanged || memDiffers)
                 {
-                    AcquireSRWLockExclusive(&g_AimLock);
-                    for (int i = 0; i < kAimFieldCount; i++)
-                        g_ActiveAimValues[i] = values[i];
-                    ReleaseSRWLockExclusive(&g_AimLock);
-
-                    char mBuf[160];
-                    snprintf(mBuf, sizeof(mBuf), "INI_CHANGE (all fields)");
-                    WriteLog(LogLevel::Info, mBuf);
-                    LogFloatBlock(LogLevel::Info, "  NEW_INI", values);
-                    InvalidateAimProfileCache(-1); // Invalidate cache on config change
-
-                    // Write updated values to memory (epsilon-gated)
-                    BOOL anyWritten2 = FALSE;
-                    for (int i = 0; i < kAimFieldCount; i++)
+                    if (iniChanged)
                     {
-                        if (EpsilonWriteFloat((float*)&targetAddr[i], values[i], 0.001f))
-                        {
-                            anyWritten2 = TRUE;
-                        }
+                        AcquireSRWLockExclusive(&g_AimLock);
+                        for (int i = 0; i < kAimFieldCount; i++)
+                            g_ActiveAimValues[i] = ((mask & (1u << i)) != 0) ? values[i] : kDefaultAimValues[i];
+                        ReleaseSRWLockExclusive(&g_AimLock);
+
+                        char mBuf[160];
+                        snprintf(mBuf, sizeof(mBuf), "INI_CHANGE mask=0x%X (was 0x%X)", mask, prevMask);
+                        BotMod::Logger::Info(BotMod::LogCategory::Config, "{}", mBuf);
+                        BotMod::Logger::Log(BotMod::LogCategory::AimProfile, BotMod::LogLevel::Info, "  NEW_INI [{:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}, {:.4f}]",
+                            values[0], values[1], values[2], values[3], values[4], values[5], values[6], values[7]);
                     }
-                    if (anyWritten2)
+                    if (memDiffers)
                     {
-                        WriteLog(LogLevel::Info, "Aim values updated (epsilon-gated, ini_sync)");
+                        BotMod::Logger::Warn(BotMod::LogCategory::AimProfile, "{}", diffBuf);
                     }
+
+                    // Use WriteAndVerifyBlock for updates
+                    WriteAndVerifyBlock(targetAddr, target, memDiffers ? "refire_diff" : "ini_sync");
 
                     memcpy(prevValues, values, sizeof(prevValues));
                     prevMask = mask;
@@ -1022,18 +1086,12 @@ namespace {
                 Sleep(kPollIntervalMs);
             }
 
-            // Cleanup patch optimizations on thread exit (shouldn't happen normally)
-            ShutdownAsyncLogging();
+            // Cleanup logging on thread exit
+            BotMod::Logger::Shutdown();
             return 0;
         }
 
 } // namespace
-
-void WriteLog(LogLevel level, const char* msg)
-{
-    // Always use async logging (patch optimization)
-    AsyncLog(level, msg);
-}
 
 extern "C" HRESULT WINAPI Proxy_DirectInput8Create(
     HINSTANCE hinst,
@@ -1135,7 +1193,6 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID)
     if (fdwReason == DLL_PROCESS_ATTACH)
     {
         InitializeCriticalSection(&g_LoadLock);
-        InitializeCriticalSection(&g_LogLock);
         g_LocksInit = TRUE;
         DisableThreadLibraryCalls(hinstDLL);
         InitPaths(hinstDLL);
@@ -1143,10 +1200,7 @@ BOOL WINAPI DllMain(HINSTANCE hinstDLL, DWORD fdwReason, LPVOID)
     }
     else if (fdwReason == DLL_PROCESS_DETACH && g_LocksInit)
     {
-        // Cleanup patch optimizations
-        ShutdownAsyncLogging();
-
-        DeleteCriticalSection(&g_LogLock);
+        BotMod::Logger::Shutdown();
         DeleteCriticalSection(&g_LoadLock);
         g_LocksInit = FALSE;
     }

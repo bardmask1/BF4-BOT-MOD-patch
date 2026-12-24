@@ -9,6 +9,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "ServerPatch.h"
+#include "Logger.h"
 
 #include <psapi.h>
 #include <stdio.h>
@@ -130,7 +131,10 @@ namespace {
 
 		// Pure native mode: let server fall back to native Player-<id> + native tag
 		if (namesMode == BotIdentityMode::Native && tagsMode == BotIdentityMode::Native)
+		{
+			BotMod::Logger::Trace(BotMod::LogCategory::BotNames, "Native mode: using game default names/tags");
 			return 0;
+		}
 
 		std::string chosenName;
 		std::string explicitTag;
@@ -149,12 +153,19 @@ namespace {
 				}
 			}
 			if (chosenName.empty())
+			{
+				BotMod::Logger::Warn(BotMod::LogCategory::BotNames, "Failed to generate unique Player-<n> name");
 				return 0;
+			}
+			BotMod::Logger::Debug(BotMod::LogCategory::BotNames, "Generated native name: {}", chosenName);
 		}
 		else
 		{
 			if (localNames.empty())
+			{
+				BotMod::Logger::Warn(BotMod::LogCategory::BotNames, "No custom bot names configured");
 				return 0;
+			}
 
 			size_t startIdx = (size_t)(NextNameRand() % (DWORD)localNames.size());
 			bool foundUnused = false;
@@ -228,24 +239,35 @@ namespace {
 		}
 
 		// Apply tag according to tagsMode
-		std::string chosenTag;
-		if (tagsMode == BotIdentityMode::Custom)
-		{
-			if (!explicitTag.empty())
-				chosenTag = explicitTag;
-			else if (!localTags.empty())
-				chosenTag = localTags[NextNameRand() % (DWORD)localTags.size()];
-		}
-		else if (tagsMode == BotIdentityMode::CustomAndNative)
-		{
-			if ((NextNameRand() & 1u) != 0)
+			std::string chosenTag;
+			if (tagsMode == BotIdentityMode::Custom)
 			{
 				if (!explicitTag.empty())
 					chosenTag = explicitTag;
 				else if (!localTags.empty())
 					chosenTag = localTags[NextNameRand() % (DWORD)localTags.size()];
 			}
-		}
+			else if (tagsMode == BotIdentityMode::CustomAndNative)
+			{
+				if ((NextNameRand() & 1u) != 0)
+				{
+					if (!explicitTag.empty())
+						chosenTag = explicitTag;
+					else if (!localTags.empty())
+						chosenTag = localTags[NextNameRand() % (DWORD)localTags.size()];
+				}
+			}
+
+			// Log the bot identity assignment
+			const char* modeStr = "Unknown";
+			switch (namesMode)
+			{
+				case BotIdentityMode::Native: modeStr = "Native"; break;
+				case BotIdentityMode::Custom: modeStr = "Custom"; break;
+				case BotIdentityMode::CustomAndNative: modeStr = "CustomAndNative"; break;
+				case BotIdentityMode::Off: modeStr = "Off"; break;
+			}
+			BotMod::Logger::LogBotIdentity(chosenName.c_str(), chosenTag.empty() ? nullptr : chosenTag.c_str(), modeStr, true);
 
 		if (!chosenTag.empty())
 		{
@@ -276,10 +298,8 @@ namespace {
 		exeName = exeName ? (exeName + 1) : exePath;
 		if (_stricmp(exeName, "bf4_Server_Final.exe") != 0)
 		{
-			char msg[256];
-			snprintf(msg, sizeof(msg),
-				"Host process is '%s' (not bf4_Server_Final.exe); skipping bot name hook.", exeName);
-			WriteLog(LogLevel::Info, msg);
+			BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+				"Host process is '{}' (not bf4_Server_Final.exe); skipping bot name hook.", exeName);
 			return FALSE;
 		}
 
@@ -287,13 +307,13 @@ namespace {
 		MODULEINFO mi = {};
 		if (!hExe || !GetModuleInformation(GetCurrentProcess(), hExe, &mi, sizeof(mi)))
 		{
-			WriteLog(LogLevel::Warning, "Could not query host exe module info; skipping bot name hook.");
+			BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "Could not query host exe module info; skipping bot name hook.");
 			return FALSE;
 		}
 
 		if (kPickBotNameFuncRva + 16 > mi.SizeOfImage)
 		{
-			WriteLog(LogLevel::Warning, "FUN_140243f70 RVA out of bounds; skipping bot name hook.");
+			BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "FUN_140243f70 RVA out of bounds; skipping bot name hook.");
 			return FALSE;
 		}
 
@@ -308,10 +328,8 @@ namespace {
 
 		if (probe[0] == 0x00 || probe[0] == 0xCC)
 		{
-			char msg[256];
-			snprintf(msg, sizeof(msg),
-				"Skipping FUN_140243f70 hook at %p (unexpected bytes: %s).", fnAddr, hexBuf);
-			WriteLog(LogLevel::Warning, msg);
+			BotMod::Logger::Warn(BotMod::LogCategory::Hooks,
+				"Skipping FUN_140243f70 hook at {:p} (unexpected bytes: {}).", static_cast<void*>(fnAddr), hexBuf);
 			return FALSE;
 		}
 
@@ -322,11 +340,9 @@ namespace {
 		DWORD oldProtect = 0;
 		if (!VirtualProtect(fnAddr, sizeof(patch), PAGE_EXECUTE_READWRITE, &oldProtect))
 		{
-			char msg[256];
-			snprintf(msg, sizeof(msg),
-				"VirtualProtect(RWX) failed at %p for bot name hook (err=%lu).",
-				fnAddr, GetLastError());
-			WriteLog(LogLevel::Error, msg);
+			BotMod::Logger::Error(BotMod::LogCategory::Hooks,
+				"VirtualProtect(RWX) failed at {:p} for bot name hook (err={}).",
+				static_cast<void*>(fnAddr), GetLastError());
 			return FALSE;
 		}
 
@@ -337,18 +353,13 @@ namespace {
 		VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
 
 		g_NameHookInstalled = TRUE;
-		char msg[256];
-		snprintf(msg, sizeof(msg),
-			"Hooked FUN_140243f70 at %p -> %p (prologue: %s)",
-			fnAddr, (void*)hookAddr, hexBuf);
-		WriteLog(LogLevel::Info, msg);
+		BotMod::Logger::Info(BotMod::LogCategory::Hooks,
+			"Hooked FUN_140243f70 at {:p} -> {:p} (prologue: {})",
+			static_cast<void*>(fnAddr), (void*)hookAddr, hexBuf);
 		return TRUE;
 	}
 
 } // namespace
-
-// Forward declaration of WriteLog from dinput8.cpp
-extern void WriteLog(LogLevel level, const char* msg);
 
 BOOL InstallBotNameHook()
 {
@@ -364,9 +375,7 @@ void SyncNameConfig(const IniConfig& cfg)
 	g_BotTags = cfg.botTags;
 	ReleaseSRWLockExclusive(&g_NameLock);
 
-	char msg[192];
-	snprintf(msg, sizeof(msg),
-		"Synced BotNames config (names_mode=%d, tags_mode=%d, names=%zu, tags=%zu).",
+	BotMod::Logger::Info(BotMod::LogCategory::BotNames,
+		"Synced BotNames config (names_mode={}, tags_mode={}, names={}, tags={}).",
 		(int)cfg.namesMode, (int)cfg.tagsMode, cfg.botNames.size(), cfg.botTags.size());
-	WriteLog(LogLevel::Info, msg);
 }

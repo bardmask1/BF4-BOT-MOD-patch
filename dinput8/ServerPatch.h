@@ -14,5 +14,4 @@ BOOL InstallBotNameHook();
 // Call this after SyncAndLoadIni on initial load and on INI changes.
 void SyncNameConfig(const IniConfig& cfg);
 
-// Log function shared from dinput8.cpp
-void WriteLog(LogLevel level, const char* msg);
+

@@ -13,6 +13,7 @@
 #include <vector>
 
 constexpr int kAimFieldCount = 8;
+constexpr unsigned int kDefaultMask = (1u << kAimFieldCount) - 1u; // 255 (0xFF)
 constexpr int kChatTopicCount = 10;
 constexpr int kChatSlotsPerTopic = 6;
 
@@ -127,6 +128,7 @@ struct IniConfig
     float aim[kAimFieldCount] = {
         75.0f, 0.3f, 0.8f, 4.0f, 3.0f, 0.4f, 0.06f, 0.5f
     };
+    unsigned int patchMask = kDefaultMask;
     bool enableCustomChat = true;
     DWORD chatRotateIntervalMs = 5000;
     std::vector<std::wstring> chatLines[kChatTopicCount];
@@ -139,11 +141,15 @@ struct IniConfig
 
 enum class LogLevel
 {
-    Info = 0,
-    Warning = 1,
-    Error = 2
+    Trace = 0,
+    Debug = 1,
+    Info = 2,
+    Warning = 3,
+    Error = 4,
+    Critical = 5
 };
 
+// Compatibility with new Logger system
 using IniLogFn = void (*)(LogLevel level, const char* msg);
 
 bool WriteCleanIni(

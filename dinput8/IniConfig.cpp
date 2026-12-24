@@ -9,6 +9,7 @@
 #define _CRT_SECURE_NO_WARNINGS
 
 #include "IniConfig.h"
+#include "Logger.h"
 
 #include <cctype>
 #include <errno.h>
@@ -202,6 +203,8 @@ bool WriteCleanIni(const char* iniPath, const IniConfig& cfg, IniLogFn logFn)
     {
         if (logFn)
             logFn(LogLevel::Error, "Failed to write BotSettingsEnhanced.ini.");
+        else
+            BotMod::Logger::Error(BotMod::LogCategory::Config, "Failed to write BotSettingsEnhanced.ini.");
         return false;
     }
 
@@ -302,6 +305,8 @@ bool SyncAndLoadIni(
         WriteCleanIni(iniPath, outCfg, logFn);
         if (logFn)
             logFn(LogLevel::Info, "Created default BotSettingsEnhanced.ini.");
+        else
+            BotMod::Logger::Info(BotMod::LogCategory::Config, "Created default BotSettingsEnhanced.ini.");
         outLastWriteTime = QueryLastWriteTime(iniPath);
         return true;
     }
@@ -311,6 +316,8 @@ bool SyncAndLoadIni(
     {
         if (logFn)
             logFn(LogLevel::Error, "Failed to open BotSettingsEnhanced.ini for reading.");
+        else
+            BotMod::Logger::Error(BotMod::LogCategory::Config, "Failed to open BotSettingsEnhanced.ini for reading.");
         return false;
     }
 
@@ -542,10 +549,16 @@ bool SyncAndLoadIni(
         WriteCleanIni(iniPath, outCfg, logFn);
         if (logFn)
             logFn(LogLevel::Warning, "Synchronized BotSettingsEnhanced.ini (injected missing defaults and/or removed invalid entries).");
+        else
+            BotMod::Logger::Warn(BotMod::LogCategory::Config, "Synchronized BotSettingsEnhanced.ini (injected missing defaults and/or removed invalid entries).");
     }
     else if (logFn)
     {
         logFn(LogLevel::Info, "Loaded BotSettingsEnhanced.ini (all sections valid).");
+    }
+    else
+    {
+        BotMod::Logger::Info(BotMod::LogCategory::Config, "Loaded BotSettingsEnhanced.ini (all sections valid).");
     }
 
     outLastWriteTime = QueryLastWriteTime(iniPath);

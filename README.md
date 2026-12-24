@@ -92,7 +92,7 @@ This is a native C++ project. Build dinput8.cpp together with IniConfig.cpp/IniC
 - dinput8_bf4hook.log is no longer created or used. working on fixing this issue, its not major and doesnt affect gameplay.
 - p-a-s launcher shows a read only portion showing fov, reaction, response, yaw, pitch, bias, tolerance, radius. These values do not update to show what settings they actually are, the launcher appears to read these values from the dinput8_bf4hook.log, which is broken. This is a minor issue and does not affect gameplay, only the launcher display.
 
-## BotSettingsEnhanced Editor (BotSettingsEditor)
+## BotSettingsEnhanced Editor (BotSettingsEnhancedEditor)
 
 A standalone ImGui-based GUI editor for the BotSettingsEnhanced.ini configuration file. Provides a visual interface to edit all bot settings without manually editing the INI file.
 
@@ -107,16 +107,16 @@ A standalone ImGui-based GUI editor for the BotSettingsEnhanced.ini configuratio
 
 ### Building
 
-The editor is a separate project in the solution (BotSettingsEditor.vcxproj). Build for x64 Release. Requires:
+The editor is a separate project in the solution (BotSettingsEnhancedEditor.vcxproj). Build for x64 Release. Requires:
 - DirectX 11
 - ImGui (docking branch)
 - Windows SDK
 
-The output is BotSettingsEditor.exe - a standalone GUI application.
+The output is BotSettingsEnhancedEditor.exe - a standalone GUI application.
 
 ### Usage
 
-1. Run BotSettingsEditor.exe
+1. Run BotSettingsEnhancedEditor.exe
 2. It will auto-detect BotSettingsEnhanced.ini in the current directory or generate a default one if missing.
 3. click "Generate Default INI" to restore all settings to defaults if needed
 4. Edit settings in the three panels
