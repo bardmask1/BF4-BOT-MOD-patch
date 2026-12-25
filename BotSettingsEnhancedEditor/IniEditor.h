@@ -31,6 +31,7 @@ struct IniEditorState
 	bool showAimPanel = true;
 	bool showNamesPanel = true;
 	bool showChatPanel = true;
+	bool showMapListPanel = true;
 
 	// Chat editing state
 	int selectedChatTopic = 0;
@@ -94,6 +95,7 @@ private:
 	void RenderNamesPanel();
 	void RenderChatPanel();
 	void RenderChatTopicEditor(int topicIndex);
+	void RenderMapListPanel();
 	void RenderStatusBar();
 	void RenderExitConfirmPopup();
 

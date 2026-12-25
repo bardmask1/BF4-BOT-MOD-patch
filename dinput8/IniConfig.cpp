@@ -258,6 +258,10 @@ bool WriteCleanIni(const char* iniPath, const IniConfig& cfg, IniLogFn logFn)
     fprintf(f, "; so we swap the list with new entries instead so that there can be more variation in chat.\n");
     fprintf(f, "rotate_interval_ms=%lu\n\n", (unsigned long)cfg.chatRotateIntervalMs);
 
+    fprintf(f, "[BotMapList]\n");
+    fprintf(f, "; 1 = enable randomized map list rotation, 0 = use original MapList.txt\n");
+    fprintf(f, "enable_random_map_list=%u\n\n", cfg.enableRandomMapList ? 1u : 0u);
+
     for (int t = 0; t < kChatTopicCount; t++)
     {
         fprintf(f, "[BotChat.%s]\n", kChatTopicNames[t]);
@@ -345,6 +349,7 @@ bool SyncAndLoadIni(
     bool seenAim[kAimFieldCount] = {};
     bool seenChatEnable = false;
     bool seenChatRotate = false;
+    bool seenRandomMapList = false;
     bool seenNamesMode = false;
     bool seenTagsMode = false;
     std::vector<std::wstring> parsedChat[kChatTopicCount];
@@ -381,6 +386,7 @@ bool SyncAndLoadIni(
             currentSection = TrimAscii(trimmed.substr(1, closeBracket - 1));
             if (_stricmp(currentSection.c_str(), "BotAim") != 0 &&
                 _stricmp(currentSection.c_str(), "BotChat") != 0 &&
+                _stricmp(currentSection.c_str(), "BotMapList") != 0 &&
                 _stricmp(currentSection.c_str(), "BotNames") != 0 &&
                 FindChatTopicIndex(currentSection) < 0)
             {
@@ -459,6 +465,26 @@ bool SyncAndLoadIni(
                 needsRewrite = true;
             }
         }
+        else if (_stricmp(currentSection.c_str(), "BotMapList") == 0)
+        {
+            if (_stricmp(key.c_str(), "enable_random_map_list") == 0)
+            {
+                unsigned int rv = 0;
+                if (TryParseUInt(val, rv) && !seenRandomMapList)
+                {
+                    outCfg.enableRandomMapList = (rv != 0);
+                    seenRandomMapList = true;
+                }
+                else
+                {
+                    needsRewrite = true;
+                }
+            }
+            else
+            {
+                needsRewrite = true;
+            }
+        }
         else if (_stricmp(currentSection.c_str(), "BotNames") == 0)
         {
             if (_stricmp(key.c_str(), "names_mode") == 0)
@@ -523,7 +549,7 @@ bool SyncAndLoadIni(
         if (!seenAim[i])
             needsRewrite = true;
     }
-    if (!seenChatEnable || !seenChatRotate || !seenNamesMode || !seenTagsMode)
+    if (!seenChatEnable || !seenChatRotate || !seenRandomMapList || !seenNamesMode || !seenTagsMode)
         needsRewrite = true;
 
     if (!parsedNames.empty())

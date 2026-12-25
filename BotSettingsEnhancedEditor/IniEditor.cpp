@@ -18,6 +18,7 @@
 #include <stdio.h>
 #include <stdarg.h>
 #include <shlwapi.h>
+#include <shellapi.h>
 #include <algorithm>
 
 #pragma comment(lib, "d3d11.lib")
@@ -572,6 +573,11 @@ void IniEditor::RenderUI()
 
 	ImGui::PopStyleVar(2);
 
+	// Map List panel (full width below the three panels)
+	ImGui::BeginChild("MapListPanel", ImVec2(0, 120), true, ImGuiWindowFlags_NoSavedSettings);
+	RenderMapListPanel();
+	ImGui::EndChild();
+
 	ImGui::End(); // MainWindow
 }
 
@@ -957,6 +963,45 @@ void IniEditor::RenderChatTopicEditor(int topicIndex)
 	{
 		ImGui::TextColored(ImVec4(1, 1, 0, 1), "Note: This topic has %zu lines. Only 6 are active at a time; they rotate every %u ms.", lines.size(), m_state.config.chatRotateIntervalMs);
 	}
+}
+
+void IniEditor::RenderMapListPanel()
+{
+	ImGui::Text("Randomized Map List");
+	ImGui::Separator();
+
+	bool enableRandomMapList = m_state.config.enableRandomMapList;
+	if (ImGui::Checkbox("##EnableRandomMapList", &enableRandomMapList))
+	{
+		m_state.config.enableRandomMapList = enableRandomMapList;
+		m_state.hasUnsavedChanges = true;
+	}
+	ImGui::SameLine();
+	ImGui::Text("Enable Randomized Map List");
+	if (ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("When enabled, the mod reads MapList.txt from the server Admin directory,\n"
+			"shuffles the entries, writes RandomMapList.txt, and overwrites MapList.txt\n"
+			"with the randomized rotation. The server loads the randomized map list.\n"
+			"A backup of the original is saved as MapList.txt.bak.");
+	}
+
+	ImGui::SameLine(ImGui::GetWindowWidth() - 200);
+	if (ImGui::Button("Open MapList Folder"))
+	{
+		// Open the server Admin directory in Explorer
+		char adminDir[MAX_PATH] =
+			"C:\\Program Files (x86)\\Steam\\steamapps\\common\\Battlefield 4\\Server\\Instance\\Admin";
+		ShellExecuteA(nullptr, "open", adminDir, nullptr, nullptr, SW_SHOWNORMAL);
+	}
+	if (ImGui::IsItemHovered())
+	{
+		ImGui::SetTooltip("Open the server Admin directory containing MapList.txt");
+	}
+
+	ImGui::Separator();
+	ImGui::TextWrapped("MapList.txt path: C:\\Program Files (x86)\\Steam\\steamapps\\common\\Battlefield 4\\Server\\Instance\\Admin\\MapList.txt");
+	ImGui::TextWrapped("RandomMapList.txt and MapList.txt.bak are written to the same directory when randomization is enabled.");
 }
 
 void IniEditor::SetStatusMessage(const char* fmt, ...)

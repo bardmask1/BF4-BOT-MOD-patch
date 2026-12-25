@@ -131,6 +131,7 @@ struct IniConfig
     unsigned int patchMask = kDefaultMask;
     bool enableCustomChat = true;
     DWORD chatRotateIntervalMs = 5000;
+    bool enableRandomMapList = false;
     std::vector<std::wstring> chatLines[kChatTopicCount];
 
     BotIdentityMode namesMode = BotIdentityMode::CustomAndNative;

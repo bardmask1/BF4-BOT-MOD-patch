@@ -10,6 +10,7 @@
 
 #include "IniConfig.h"
 #include "ServerPatch.h"
+#include "MapListRandomizer.h"
 #include "Logger.h"
 
 #include <windows.h>
@@ -86,79 +87,8 @@ namespace {
     BOOL g_ConfigLoaded = FALSE;
 
     // ============================================================================
-    // MapList Randomization
+    // MapList Randomization (see MapListRandomizer.cpp/h)
     // ============================================================================
-
-        // Randomizes the MapList.txt and writes to RandomMapList.txt
-        // Returns true on success, false on failure
-        bool RandomizeMapList(const char* serverDir)
-        {
-            // Construct paths
-            char mapListPath[MAX_PATH] = {};
-            char randomMapListPath[MAX_PATH] = {};
-
-            snprintf(mapListPath, MAX_PATH, "%s\\Server\\Instance\\Admin\\MapList.txt", serverDir);
-            snprintf(randomMapListPath, MAX_PATH, "%s\\Server\\Instance\\Admin\\RandomMapList.txt", serverDir);
-
-            // Read MapList.txt
-            std::ifstream inFile(mapListPath);
-            if (!inFile.is_open())
-            {
-                BotMod::Logger::Warn(BotMod::LogCategory::MapList, "MapList.txt not found at {}", mapListPath);
-                return false;
-            }
-
-            std::vector<std::string> entries;
-            std::string line;
-            while (std::getline(inFile, line))
-            {
-                // Trim whitespace
-                size_t start = 0;
-                while (start < line.size() && (line[start] == ' ' || line[start] == '\t' || line[start] == '\r' || line[start] == '\n'))
-                    start++;
-                size_t end = line.size();
-                while (end > start && (line[end - 1] == ' ' || line[end - 1] == '\t' || line[end - 1] == '\r' || line[end - 1] == '\n'))
-                    end--;
-
-                std::string trimmed = line.substr(start, end - start);
-
-                // Skip empty lines and comments
-                if (!trimmed.empty() && trimmed[0] != ';' && trimmed[0] != '#')
-                {
-                    entries.push_back(trimmed);
-                }
-            }
-            inFile.close();
-
-            if (entries.empty())
-            {
-                BotMod::Logger::Warn(BotMod::LogCategory::MapList, "MapList.txt is empty or contains no valid entries");
-                return false;
-            }
-
-            // Randomize entries using Fisher-Yates shuffle
-            std::random_device rd;
-            std::mt19937 gen(rd());
-            std::shuffle(entries.begin(), entries.end(), gen);
-
-            // Write to RandomMapList.txt
-            std::ofstream outFile(randomMapListPath);
-            if (!outFile.is_open())
-            {
-                BotMod::Logger::Error(BotMod::LogCategory::MapList, "Failed to create RandomMapList.txt at {}", randomMapListPath);
-                return false;
-            }
-
-            for (const auto& entry : entries)
-            {
-                outFile << entry << "\n";
-            }
-            outFile.close();
-
-            BotMod::Logger::LogMapListOp("randomized", entries.size(), randomMapListPath);
-
-            return true;
-        }
 
     typedef HRESULT(WINAPI* tDirectInput8Create)(
         HINSTANCE, DWORD, REFIID, LPVOID*, LPUNKNOWN
@@ -722,173 +652,8 @@ namespace {
 
     // ============================================================================
     // MapList Randomization Hook - Redirects MapList.txt to RandomMapList.txt
+    // (Implemented in MapListRandomizer.cpp/h)
     // ============================================================================
-
-    // Original function pointer for FUN_1407BF9B0 (VFS file open)
-    typedef void(__fastcall* tFileOpenFunc)(int64_t param_1, int64_t* param_2);
-    tFileOpenFunc g_OriginalFileOpenFunc = nullptr;
-    BOOL g_FileOpenHookInstalled = FALSE;
-
-    void __fastcall Hook_FileOpenFunc(int64_t param_1, int64_t* param_2)
-    {
-        // param_2 (in RDX) is the file path string
-        // Check if the path contains "MapList.txt" (case-insensitive)
-        if (param_2)
-        {
-            const char* path = (const char*)param_2;
-            // Case-insensitive search for MapList.txt
-            const char* target = "MapList.txt";
-            bool found = false;
-            const char* matchPos = nullptr;
-
-            // Simple case-insensitive search
-            for (const char* p = path; *p; p++)
-            {
-                if (_strnicmp(p, target, strlen(target)) == 0)
-                {
-                    found = true;
-                    matchPos = p;
-                    break;
-                }
-            }
-
-            if (found)
-            {
-                // Replace MapList.txt with RandomMapList.txt in the path
-                BotMod::Logger::Info(BotMod::LogCategory::MapList, "Intercepted MapList.txt open, redirecting to RandomMapList.txt: {}", path);
-
-                // The path is likely in format: \server\instance\Admin\MapList.txt
-                // We'll create a modified path on the stack and pass it instead
-                static char redirectedPath[MAX_PATH] = {};
-                strncpy_s(redirectedPath, path, MAX_PATH - 1);
-                char* mapListPos = redirectedPath + (matchPos - path);
-                if (mapListPos)
-                {
-                    // Replace "MapList.txt" with "RandomMapList.txt"
-                    strcpy_s(mapListPos, MAX_PATH - (mapListPos - redirectedPath), "RandomMapList.txt");
-                    // Call original with redirected path
-                    if (g_OriginalFileOpenFunc)
-                    {
-                        g_OriginalFileOpenFunc(param_1, (int64_t*)redirectedPath);
-                        return;
-                    }
-                }
-            }
-        }
-
-        // Call original for all other files
-        if (g_OriginalFileOpenFunc)
-        {
-            g_OriginalFileOpenFunc(param_1, param_2);
-        }
-    }
-
-    BOOL InstallFileOpenHook()
-    {
-        if (g_FileOpenHookInstalled)
-            return TRUE;
-
-        BotMod::Logger::Info(BotMod::LogCategory::Hooks, "InstallFileOpenHook: Attempting to install file open hook...");
-
-        char exePath[MAX_PATH] = {};
-        GetModuleFileNameA(NULL, exePath, MAX_PATH);
-        const char* exeName = strrchr(exePath, '\\');
-        exeName = exeName ? (exeName + 1) : exePath;
-        if (_stricmp(exeName, "bf4_Server_Final.exe") != 0)
-        {
-            BotMod::Logger::Info(BotMod::LogCategory::Hooks,
-                "Host process is '{}' (not bf4_Server_Final.exe); skipping file open hook.", exeName);
-            return FALSE;
-        }
-
-        HMODULE hExe = GetModuleHandleA(NULL);
-        MODULEINFO mi = {};
-        if (!hExe || !GetModuleInformation(GetCurrentProcess(), hExe, &mi, sizeof(mi)))
-        {
-            BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "Could not query host exe module info; skipping file open hook.");
-            return FALSE;
-        }
-
-        BotMod::Logger::Info(BotMod::LogCategory::Hooks,
-        "InstallFileOpenHook: Host exe base={:p}, size=0x{:X}, FileOpenFunc RVA=0x{:llX}",
-        mi.lpBaseOfDll, mi.SizeOfImage, (unsigned long long)kFileOpenFuncRva);
-
-        if (kFileOpenFuncRva + 32 > mi.SizeOfImage)
-        {
-            BotMod::Logger::Warn(BotMod::LogCategory::Hooks, "FileOpenFunc RVA out of bounds; skipping file open hook.");
-            return FALSE;
-        }
-
-        BYTE* fnAddr = (BYTE*)mi.lpBaseOfDll + kFileOpenFuncRva;
-        BYTE probe[32] = {};
-        memcpy(probe, fnAddr, sizeof(probe));
-
-        char hexBuf[64] = {};
-        int hexPos = 0;
-        for (int i = 0; i < 16; i++)
-            hexPos += snprintf(hexBuf + hexPos, sizeof(hexBuf) - hexPos, "%02X ", probe[i]);
-
-        BotMod::Logger::Info(BotMod::LogCategory::Hooks,
-            "InstallFileOpenHook: FileOpenFunc at {:p}, prologue: {}", static_cast<void*>(fnAddr), hexBuf);
-
-        if (probe[0] == 0x00 || probe[0] == 0xCC)
-        {
-            BotMod::Logger::Warn(BotMod::LogCategory::Hooks,
-                "Skipping FileOpenFunc hook at {:p} (unexpected bytes: {}).", static_cast<void*>(fnAddr), hexBuf);
-            return FALSE;
-        }
-
-        // 12-byte x64 absolute jump: mov rax, Hook_FileOpenFunc; jmp rax
-        BYTE patch[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
-        uintptr_t hookAddr = (uintptr_t)&Hook_FileOpenFunc;
-        memcpy(patch + 2, &hookAddr, sizeof(hookAddr));
-
-        DWORD oldProtect = 0;
-        DWORD ignored = 0;
-        if (!VirtualProtect(fnAddr, sizeof(patch), PAGE_EXECUTE_READWRITE, &oldProtect))
-        {
-            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
-                "VirtualProtect(RWX) failed at {:p} for FileOpenFunc hook (err={}).",
-                static_cast<void*>(fnAddr), GetLastError());
-            return FALSE;
-        }
-
-        // Save original bytes (first 12 bytes)
-        BYTE originalBytes[12];
-        memcpy(originalBytes, fnAddr, sizeof(originalBytes));
-
-        // Create trampoline: allocate executable memory
-        // Trampoline = original bytes + jump to original function + 12
-        BYTE* trampoline = (BYTE*)VirtualAlloc(NULL, 32, MEM_COMMIT | MEM_RESERVE, PAGE_EXECUTE_READWRITE);
-        if (!trampoline)
-        {
-            BotMod::Logger::Error(BotMod::LogCategory::Hooks,
-                "VirtualAlloc failed for FileOpenFunc trampoline (err={}).", GetLastError());
-            VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
-            return FALSE;
-        }
-
-        // Copy original bytes to trampoline
-        memcpy(trampoline, originalBytes, 12);
-
-        // Add jump to original function + 12 (skip overwritten bytes)
-        BYTE jmpBack[12] = { 0x48, 0xB8, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xE0 };
-        uintptr_t jmpBackAddr = (uintptr_t)(fnAddr + 12);
-        memcpy(jmpBack + 2, &jmpBackAddr, sizeof(jmpBackAddr));
-        memcpy(trampoline + 12, jmpBack, sizeof(jmpBack));
-
-        g_OriginalFileOpenFunc = (tFileOpenFunc)trampoline;
-
-        // Apply hook
-        memcpy(fnAddr, patch, sizeof(patch));
-        FlushInstructionCache(GetCurrentProcess(), fnAddr, sizeof(patch));
-
-        VirtualProtect(fnAddr, sizeof(patch), oldProtect, &ignored);
-
-        g_FileOpenHookInstalled = TRUE;
-        BotMod::Logger::LogHookInstall("FileOpenFunc", fnAddr, (void*)hookAddr, true, hexBuf);
-        return TRUE;
-    }
 
 
     DWORD WINAPI PatchThread(LPVOID)
@@ -930,7 +695,6 @@ namespace {
             InitChatTable((BYTE*)mi.lpBaseOfDll, mi.SizeOfImage);
             InstallBotNameHook();
             InstallChatHook();
-            // InstallFileOpenHook(); // Disabled - causes crash on server launch (not in v0.2)
 
             IniConfig cfg;
             ULONGLONG lastIniWriteTime = 0;
@@ -941,6 +705,18 @@ namespace {
             g_ConfigLoaded = TRUE;
             ApplyChatTableFromConfig(cfg, true);
             SyncNameConfig(cfg);
+
+            // Initialize and install map list randomization (controlled by INI setting)
+            MapListRandomizer_Initialize(nullptr, cfg.enableRandomMapList);
+            if (cfg.enableRandomMapList)
+            {
+                MapListRandomizer_Randomize();
+            }
+            else
+            {
+                // Restore original map list from backup when randomization is disabled
+                MapListRandomizer_Restore();
+            }
 
             // Randomize MapList on server start - Disabled (not in v0.2, causes crash)
             // char serverDir[MAX_PATH] = {};

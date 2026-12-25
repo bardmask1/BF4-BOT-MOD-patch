@@ -19,6 +19,7 @@ A proxy dinput8.dll for Battlefield 4 that enhances LAN bot behavior. It interce
   - 2 = custom and native
   - 3 = off (disable tags completely, names only)
 - **Custom chat** - Replace per-topic bot chat lines (10 topics x 6 slots). Chat can rotate through extra lines when a topic has more than 6 entries, controlled by rotate_interval_ms.
+- **Randomized map list** - Shuffles MapList.txt entries on server startup and writes the randomized rotation to MapList.txt (with a backup at MapList.txt.bak). Controlled by enable_random_map_list in [BotMapList]. Only runs at startup, never during live server operation. The original map list is restored from the backup when disabled.
 - **Auto-reload** - The INI is watched for changes and reloaded automatically while the game is running.
 - **Default INI generated on first run** - If BotSettingsEnhanced.ini is missing, a default configuration is written automatically the first time the DLL loads.
 - **Logging** - Logs are written to server\logs\BotsSettingsEnhanced\.
@@ -47,6 +48,7 @@ The generated BotSettingsEnhanced.ini contains these sections:
 - [BotNames] - names_mode, tags_mode, and name1, name2, ... / tag1, tag2, ... entries.
 - [BotChat] - enable_custom_chat and rotate_interval_ms.
 - [BotChat.<topic>] - One section per chat topic with line1, line2, ... entries.
+- [BotMapList] - enable_random_map_list (1 = enable randomized map list rotation, 0 = use original MapList.txt).
 
 Missing or invalid settings are auto-filled with defaults and the file is rewritten on load.
 
@@ -82,6 +84,30 @@ The [BotNames] section supports these modes for both names_mode and tags_mode:
 Setting tags_mode=off (or 3) will assign custom names to bots but leave clan tags empty.
 names_mode=off (or 3) is not supported, as the game requires bots to have names.
 
+## Randomized Map List
+
+The [BotMapList] section controls whether the mod randomizes the server's map rotation on startup.
+
+| Setting | Values | Description |
+|---------|--------|-------------|
+| enable_random_map_list | 0 or 1 | 1 = enable randomized map list rotation, 0 = use original MapList.txt (default: 1) |
+
+### How it works
+
+1. On server startup, if `enable_random_map_list=1`, the mod reads `MapList.txt` from the server Admin directory (`C:\Program Files (x86)\Steam\steamapps\common\Battlefield 4\Server\Instance\Admin\`).
+2. It backs up the original `MapList.txt` to `MapList.txt.bak` (only if a backup doesn't already exist).
+3. It shuffles the map entries using a Fisher-Yates shuffle and writes the randomized list to both `RandomMapList.txt` and `MapList.txt`.
+4. The server loads the randomized `MapList.txt` on startup.
+
+### Reverting to the original map list
+
+Set `enable_random_map_list=0` in `BotSettingsEnhanced.ini` and restart the server. The mod will restore `MapList.txt` from `MapList.txt.bak`, bringing back the original unrandomized rotation. If no backup exists, `MapList.txt` is left unchanged.
+
+### Important notes
+
+- Map list randomization only runs at **server startup**. It does not modify `MapList.txt` while the server is running.
+- The original `MapList.txt` is preserved as `MapList.txt.bak` so you can always revert to the original rotation.
+
 ## Building
 
 This is a native C++ project. Build dinput8.cpp together with IniConfig.cpp/IniConfig.h as a DLL for x64 Release. The output dinput8.dll is the proxy DLL to install.
@@ -102,6 +128,7 @@ A standalone ImGui-based GUI editor for the BotSettingsEnhanced.ini configuratio
 - **Aim settings** - Adjust all 8 aim parameters (FOV, response time, reaction delay, yaw/pitch rates, lock bias, fire tolerance, fire radius) with helpful descriptions and reset-to-default buttons
 - **Bot names & tags** - Manage custom bot names and clan tags, choose between native, custom, or combined modes
 - **Bot chat** - Configure custom chat lines for 10 different topics (flag events, ticket pressure, kill/death streaks, etc.), with rotation support for topics with more than 6 lines
+- **Randomized map list** - Enable/disable randomized map list rotation on server startup
 - **Save & generate** - Save changes to the INI or generate a fresh default configuration
 - **Exit protection** - Warns about unsaved changes when closing
 
